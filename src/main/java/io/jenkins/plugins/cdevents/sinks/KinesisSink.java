@@ -5,6 +5,7 @@
 
 package io.jenkins.plugins.cdevents.sinks;
 
+import com.amazonaws.auth.STSAssumeRoleSessionCredentialsProvider;
 import com.amazonaws.client.builder.AwsClientBuilder;
 import com.amazonaws.services.kinesis.AmazonKinesis;
 import com.amazonaws.services.kinesis.AmazonKinesisClientBuilder;
@@ -22,10 +23,11 @@ import java.util.logging.Logger;
 public class KinesisSink extends CDEventsSink {
 
     public static final Logger LOGGER = Logger.getLogger(KinesisSink.class.getName());
-    public volatile static AmazonKinesis kinesis;
-    public volatile static String streamName;
-    public volatile static String region;
-    public volatile static String endpoint;
+    private volatile static AmazonKinesis kinesis;
+    private volatile static String streamName;
+    private volatile static String region;
+    private volatile static String endpoint;
+    private volatile static String iamRole;
 
     public KinesisSink() {
         if (Jenkins.get().getPlugin("aws-java-sdk") == null
@@ -34,8 +36,8 @@ public class KinesisSink extends CDEventsSink {
                     "Jenkins plugin aws-java-sdk or aws-java-sdk-kinesis must be installed to use Kinesis sink");
         }
 
-        if (CDEventsGlobalConfig.get().getKinesisStreamName() == null
-                && CDEventsGlobalConfig.get().getKinesisStreamName().trim().isEmpty()) {
+        streamName = CDEventsGlobalConfig.get().getKinesisStreamName();
+        if (streamName == null || streamName.trim().isEmpty()) {
             throw new NullPointerException("Kinesis stream name cannot be blank");
         }
 
@@ -51,19 +53,26 @@ public class KinesisSink extends CDEventsSink {
             streamName = CDEventsGlobalConfig.get().getKinesisStreamName().trim();
             region = CDEventsGlobalConfig.get().getKinesisRegion();
             endpoint = CDEventsGlobalConfig.get().getKinesisEndpoint();
+            iamRole = CDEventsGlobalConfig.get().getIamRole();
+            String roleSessionName = "cdevents-plugin";
 
             AmazonKinesisClientBuilder kinesisBuilder = AmazonKinesisClientBuilder.standard();
-            if (region != null && !region.isEmpty()) {
+            if (!region.isBlank()) {
                 kinesisBuilder.withRegion(region);
             }
-            if (endpoint != null && !endpoint.isEmpty()) {
+            if (!endpoint.isBlank()) {
                 AwsClientBuilder.EndpointConfiguration endpointConfiguration = new AwsClientBuilder.EndpointConfiguration(
                         endpoint, region);
                 kinesisBuilder.withEndpointConfiguration(endpointConfiguration);
             }
+            if (!iamRole.isBlank()) {
+                STSAssumeRoleSessionCredentialsProvider credentialsProvider = new STSAssumeRoleSessionCredentialsProvider.Builder(
+                        iamRole, roleSessionName).build();
+                kinesisBuilder.withCredentials(credentialsProvider);
+            }
 
-            LOGGER.info(String.format("Instantiating new Kinesis client {stream=%s, region=%s, endpoint=%s}",
-                    streamName, region, endpoint));
+            LOGGER.info(String.format("Instantiating new Kinesis client {stream=%s, region=%s, endpoint=%s, iamRole=%s}",
+                    streamName, region, endpoint, iamRole));
             kinesis = kinesisBuilder.build();
         }
     }
