@@ -20,8 +20,11 @@ import org.mockito.MockedStatic;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -76,6 +79,52 @@ class HttpSinkTest {
                     () -> new HttpSink().sendCloudEvent(pipelineRunFinishedEvent()));
             assertEquals("HTTP sink endpoint returned HTTP 500", error.getMessage());
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void boundsConnectionAndSocketTimeouts() {
+        assertEquals(3000, HttpSink.TIMEOUTS.getConnectTimeout());
+        assertEquals(3000, HttpSink.TIMEOUTS.getConnectionRequestTimeout());
+        assertEquals(10000, HttpSink.TIMEOUTS.getSocketTimeout());
+    }
+
+    @Test
+    void timesOutWaitingForResponseHeadersAndCanSendAgain() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try {
+                exchange.getRequestBody().readAllBytes();
+                if (requests.incrementAndGet() == 1) {
+                    release.await(16, TimeUnit.SECONDS);
+                }
+                exchange.sendResponseHeaders(204, -1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try (MockedStatic<Jenkins> jenkins = mockStatic(Jenkins.class);
+             MockedStatic<CDEventsGlobalConfig> settings = mockStatic(CDEventsGlobalConfig.class)) {
+            Jenkins controller = mock(Jenkins.class);
+            CDEventsGlobalConfig config = mock(CDEventsGlobalConfig.class);
+            jenkins.when(Jenkins::get).thenReturn(controller);
+            settings.when(CDEventsGlobalConfig::get).thenReturn(config);
+            when(config.getHttpSinkUrl()).thenReturn("http://127.0.0.1:" + server.getAddress().getPort() + "/");
+
+            HttpSink sink = new HttpSink();
+            CloudEvent event = pipelineRunFinishedEvent();
+            assertThrows(SocketTimeoutException.class, () -> sink.sendCloudEvent(event));
+            release.countDown();
+            sink.sendCloudEvent(event);
+            assertEquals(2, requests.get());
+        } finally {
+            release.countDown();
             server.stop(0);
         }
     }

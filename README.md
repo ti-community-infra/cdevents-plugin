@@ -119,8 +119,29 @@ text when the storage backend lacks the streaming Jenkins Pipeline `FileLogStora
 when the log exceeds its snapshot size during a read, or when a read fails. This includes older
 `workflow-api` versions that load the full step into memory.
 
-The HTTP sink logs the response status only. Select Syslog to send the events themselves to the
-system logger.
+The HTTP sink logs the response status only. Each request allows 3 seconds to acquire a connection,
+3 seconds to connect, and 10 seconds of socket read inactivity. These limits do not impose a
+total deadline on a response that keeps sending data. Select Syslog to send events to the system logger.
+
+### Asynchronous delivery
+
+Delivery is best effort. Each controller uses four dedicated daemon workers with a total of 256
+waiting slots. Pipeline start and finish events have their own worker and queue so a burst of
+step events cannot fill their queue.
+
+| Queue | Events | Workers | Waiting slots |
+| --- | --- | ---: | ---: |
+| `runs` | Pipeline started and finished | 1 | 64 |
+| `events` | Queue entry, step started and step finished | 3 | 192 |
+
+When a queue fills, the plugin drops the new event and completes its future exceptionally.
+It never waits for a queue slot or sends an event on the Jenkins callback thread. Delivery order
+across queues is not guaranteed. Stopping the plugin cancels pending work and interrupts workers.
+
+Administrators can inspect the per-queue counters in the Jenkins Script Console with
+`println io.jenkins.plugins.cdevents.listeners.FutureRunner.statistics()`. Each snapshot includes
+active workers, queued tasks, and cumulative rejection and failure counts since plugin startup.
+Warnings include these counts on the first occurrence and at powers of two to limit log volume.
 
 ## Changelog
 

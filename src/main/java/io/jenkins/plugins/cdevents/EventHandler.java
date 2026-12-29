@@ -106,9 +106,8 @@ public class EventHandler {
 
             sink.sendCloudEvent(cloudEvent);
 
-        } catch (Throwable error) {
-            LOGGER.log(Level.WARNING,
-                    "Failed when attempting to send to " + sinkType + " sink. Error: " + error.getMessage());
+        } catch (IOException | ReflectiveOperationException error) {
+            throw new IllegalStateException("Failed to send CDEvent to " + sinkType, error);
         }
     }
 

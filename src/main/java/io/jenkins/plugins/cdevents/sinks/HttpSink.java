@@ -12,8 +12,10 @@ import io.jenkins.plugins.cdevents.CDEventsGlobalConfig;
 import io.jenkins.plugins.cdevents.CDEventsSink;
 import jenkins.model.Jenkins;
 import org.apache.http.HttpHost;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.config.SocketConfig;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
@@ -29,6 +31,11 @@ public class HttpSink extends CDEventsSink {
 
     private static final Logger LOGGER = Logger.getLogger("HttpSink");
     private static final String STRUCTURED_CONTENT_TYPE = "application/cloudevents+json";
+    static final RequestConfig TIMEOUTS = RequestConfig.custom()
+            .setConnectionRequestTimeout(3_000)
+            .setConnectTimeout(3_000)
+            .setSocketTimeout(10_000)
+            .build();
     private final ProxyConfiguration proxy = Jenkins.get().proxy;
 
     static String serializeCloudEvent(CloudEvent cloudEvent) throws IOException {
@@ -56,6 +63,8 @@ public class HttpSink extends CDEventsSink {
         HttpHost httpProxy = (proxy != null ? new HttpHost(proxy.name, proxy.port) : null);
         try (CloseableHttpClient client = HttpClientBuilder.create()
                 .useSystemProperties()
+                .setDefaultRequestConfig(TIMEOUTS)
+                .setDefaultSocketConfig(SocketConfig.custom().setSoTimeout(TIMEOUTS.getSocketTimeout()).build())
                 .setProxy(httpProxy)
                 .build();
              CloseableHttpResponse response = client.execute(httpPost)) {
