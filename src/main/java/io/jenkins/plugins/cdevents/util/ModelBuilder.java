@@ -5,7 +5,6 @@
 
 package io.jenkins.plugins.cdevents.util;
 
-import hudson.EnvVars;
 import hudson.model.*;
 import io.jenkins.plugins.cdevents.models.*;
 import jenkins.model.Jenkins;
@@ -14,6 +13,7 @@ import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
 import java.io.IOException;
+import java.util.Map;
 
 public class ModelBuilder {
 
@@ -42,22 +42,15 @@ public class ModelBuilder {
         buildModel.setUrl(EventLimits.field(run.getUrl()));
         buildModel.setDuration(run.getDuration());
         ParametersAction parametersAction = run.getAction(ParametersAction.class);
-        if (parametersAction != null) {
-            buildModel.setParameters(EventLimits.parameters(run, parametersAction));
-        }
-        jobModel.setBuild(buildModel);
-
-        EnvVars envVars = run.getEnvironment(listener);
-
+        // WorkflowRun.getEnvironment resolves macros across the entire build, even
+        // when we only want three SCM fields. Never expand a template on this path.
         ScmState scmState = new ScmState();
-        if (envVars.get("GIT_URL") != null) {
-            scmState.setUrl(EventLimits.field(envVars.get("GIT_URL")));
-        }
-        if (envVars.get("GIT_BRANCH") != null) {
-            scmState.setBranch(EventLimits.field(envVars.get("GIT_BRANCH")));
-        }
-        if (envVars.get("GIT_COMMIT") != null) {
-            scmState.setCommit(EventLimits.field(envVars.get("GIT_COMMIT")));
+        if (parametersAction != null) {
+            Map<String, String> params = EventLimits.parameters(parametersAction);
+            buildModel.setParameters(params);
+            scmState.setUrl(params.get("GIT_URL"));
+            scmState.setBranch(params.get("GIT_BRANCH"));
+            scmState.setCommit(params.get("GIT_COMMIT"));
         }
         buildModel.setScmState(scmState);
         if (result != null) {
@@ -67,6 +60,7 @@ public class ModelBuilder {
             buildModel.setFullUrl(EventLimits.field(rootUrl) + EventLimits.field(run.getUrl()));
         }
 
+        jobModel.setBuild(buildModel);
         return jobModel;
     }
 

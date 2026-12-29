@@ -7,9 +7,10 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import hudson.EnvVars;
+import hudson.model.BooleanParameterValue;
 import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
-import hudson.model.Run;
+import hudson.model.StringParameterValue;
 
 import java.io.IOException;
 import java.lang.reflect.Array;
@@ -64,31 +65,37 @@ public final class EventLimits {
         return URI.create(url);
     }
 
-    static Map<String, String> parameters(Run<?, ?> run, ParametersAction action) throws IOException {
+    static Map<String, String> parameters(ParametersAction action) throws IOException {
         EnvVars result = new EnvVars();
-        EnvVars values = new EnvVars();
         int remaining = PARAMETERS_BYTES - 2; // braces
         for (ParameterValue parameter : action.getParameters()) {
-            if (parameter.isSensitive()) {
+            if (parameter == null || parameter.isSensitive()) {
                 continue;
             }
-            values.clear();
-            parameter.buildEnvironment(run, values);
-            for (Map.Entry<String, String> entry : values.entrySet()) {
-                String key = entry.getKey();
-                if (key.length() > FIELD_BYTES) {
-                    continue;
-                }
-                String value = field(entry.getValue());
-                // Include quotes and escape expansion. Counting both braces per entry
-                // also leaves room for the commas between entries.
-                int size = JSON.writeValueAsBytes(Map.of(key, value)).length;
-                if (size > remaining) {
-                    return result;
-                }
-                remaining -= size;
-                result.put(key, value);
+            // Read stored scalars only. Custom buildEnvironment hooks may expand
+            // arbitrary data before the plugin has a chance to enforce its budget.
+            String key = parameter.getName();
+            if (key == null || key.length() > FIELD_BYTES) {
+                continue;
             }
+            String value;
+            if (parameter instanceof StringParameterValue) {
+                value = field(((StringParameterValue) parameter).value);
+            } else if (parameter instanceof BooleanParameterValue) {
+                value = Boolean.toString(((BooleanParameterValue) parameter).value);
+            } else {
+                continue;
+            }
+            if (value == null) {
+                continue;
+            }
+            // Counting braces for each entry also leaves room for commas.
+            int size = JSON.writeValueAsBytes(Map.of(key, value)).length;
+            if (size > remaining) {
+                break;
+            }
+            remaining -= size;
+            result.put(key, value);
         }
         return result;
     }
@@ -129,6 +136,20 @@ public final class EventLimits {
                 writeArgument(out, item, depth + 1);
             }
             out.writeEndArray();
+        } else if (value instanceof byte[]) {
+            byte[] bytes = (byte[]) value;
+            if (bytes.length > ARGUMENTS_BYTES / 4 * 3) {
+                throw new IOException("Base64 step argument too large");
+            }
+            out.writeBinary(bytes);
+        } else if (value instanceof char[]) {
+            char[] chars = (char[]) value;
+            if (chars.length > ARGUMENTS_BYTES) {
+                throw new IOException("Character step argument too large");
+            }
+            out.writeString(chars, 0, chars.length);
+        } else if (value instanceof Character) {
+            out.writeString(value.toString());
         } else if (value != null && value.getClass().isArray()) {
             out.writeStartArray();
             for (int i = 0; i < Array.getLength(value); i++) {

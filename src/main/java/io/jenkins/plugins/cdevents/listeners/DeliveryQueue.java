@@ -3,6 +3,7 @@
  */
 package io.jenkins.plugins.cdevents.listeners;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -10,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -17,17 +19,27 @@ import java.util.logging.Logger;
 final class DeliveryQueue implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(DeliveryQueue.class.getName());
 
+    private static final long MAX_WAIT_NANOS = TimeUnit.SECONDS.toNanos(60);
+
     @FunctionalInterface
-    interface Delivery {
-        void send() throws Exception;
+    interface Delivery<T> {
+        void send(T source) throws Exception;
     }
 
     private final String name;
     private final ThreadPoolExecutor executor;
     private final AtomicLong rejected = new AtomicLong();
     private final AtomicLong failed = new AtomicLong();
+    private final AtomicLong expired = new AtomicLong();
+    private final AtomicLong collected = new AtomicLong();
+    private final LongSupplier nanoTime;
 
     DeliveryQueue(String name, int workers, int capacity) {
+        this(name, workers, capacity, System::nanoTime);
+    }
+
+    DeliveryQueue(String name, int workers, int capacity, LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
         this.name = name;
         AtomicLong sequence = new AtomicLong();
         executor = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
@@ -38,18 +50,20 @@ final class DeliveryQueue implements AutoCloseable {
                     worker.setDaemon(true);
                     worker.setContextClassLoader(DeliveryQueue.class.getClassLoader());
                     return worker;
-                }, (task, pool) -> ((Task) task).reject());
+                }, (task, pool) -> ((Task<?>) task).reject());
     }
 
-    CompletableFuture<Void> submit(Delivery delivery) {
-        Task task = new Task(delivery);
+    // Only promote the weak reference on a worker. The delivery callback must
+    // take its source as an argument and never capture it in a closure.
+    <T> CompletableFuture<Void> submit(WeakReference<T> source, Delivery<T> delivery) {
+        Task<T> task = new Task<>(source, delivery);
         executor.execute(task);
         return task.result;
     }
 
     Map<String, Long> statistics() {
         return Map.of("active", (long) executor.getActiveCount(), "queued", (long) executor.getQueue().size(),
-                "rejected", rejected.get(), "failed", failed.get());
+                "rejected", rejected.get(), "failed", failed.get(), "expired", expired.get(), "collected", collected.get());
     }
 
     private void report(AtomicLong counter, String reason) {
@@ -63,21 +77,28 @@ final class DeliveryQueue implements AutoCloseable {
     @Override
     public void close() {
         for (Runnable pending : executor.shutdownNow()) {
-            ((Task) pending).result.cancel(false);
+            ((Task<?>) pending).result.cancel(false);
         }
     }
 
-    private final class Task implements Runnable {
-        private final Delivery delivery;
+    private final class Task<T> implements Runnable {
+        private final long submitted = nanoTime.getAsLong();
+        private final WeakReference<T> source;
+        private final Delivery<T> delivery;
         private final CompletableFuture<Void> result = new CompletableFuture<>();
 
-        Task(Delivery delivery) {
+        Task(WeakReference<T> source, Delivery<T> delivery) {
+            this.source = source;
             this.delivery = delivery;
         }
 
         void reject() {
-            result.completeExceptionally(new RejectedExecutionException("CDEvents " + name + " queue full or stopped"));
-            report(rejected, "rejected");
+            drop(rejected, "queue full or stopped");
+        }
+
+        private void drop(AtomicLong counter, String reason) {
+            result.completeExceptionally(new RejectedExecutionException("CDEvents " + name + " " + reason));
+            report(counter, reason);
         }
 
         @Override
@@ -85,8 +106,17 @@ final class DeliveryQueue implements AutoCloseable {
             if (result.isCancelled()) {
                 return;
             }
+            if (nanoTime.getAsLong() - submitted >= MAX_WAIT_NANOS) {
+                drop(expired, "expired");
+                return;
+            }
+            T input = source.get();
+            if (input == null) {
+                drop(collected, "source collected");
+                return;
+            }
             try {
-                delivery.send();
+                delivery.send(input);
                 result.complete(null);
             } catch (Throwable error) {
                 if (error instanceof InterruptedException) {

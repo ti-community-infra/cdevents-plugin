@@ -4,6 +4,7 @@
 package io.jenkins.plugins.cdevents.util;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import hudson.model.BooleanParameterValue;
 import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
 import hudson.model.Run;
@@ -40,7 +41,7 @@ class EventLimitsTest {
         String escaped = "\u0001".repeat(4096);
         ParametersAction action = new ParametersAction(secret, new StringParameterValue("A", "keep"),
                 new StringParameterValue("B", escaped), new StringParameterValue("C", escaped));
-        Map<String, String> params = EventLimits.parameters(mock(Run.class), action);
+        Map<String, String> params = EventLimits.parameters(action);
         assertEquals("keep", params.get("A"));
         assertTrue(new ObjectMapper().writeValueAsBytes(params).length <= 32768);
         verify(secret, never()).buildEnvironment(any(Run.class), any());
@@ -65,5 +66,29 @@ class EventLimitsTest {
         var event = new CloudEventBuilder().withId("test").withSource(URI.create("job/test/1/"))
                 .withType("test").withData("application/octet-stream", payload).build();
         assertThrows(IOException.class, () -> BoundedJson.structured(event));
+    }
+
+    @Test
+    void avoidsEnvironmentHooksAndKeepsLiteralScalarValues() throws Exception {
+        ParameterValue custom = mock(ParameterValue.class);
+        when(custom.getName()).thenReturn("CUSTOM");
+        ParametersAction params = new ParametersAction(custom, new BooleanParameterValue("FLAG", true),
+                new StringParameterValue("TEXT", "${BUILD_NUMBER}"));
+        assertEquals(Map.of("FLAG", "true", "TEXT", "${BUILD_NUMBER}"), EventLimits.parameters(params));
+        verify(custom, never()).buildEnvironment(any(Run.class), any());
+        verify(custom, never()).getValue();
+    }
+
+    @Test
+    void preservesSdkArrayFormatsWithinTheEncodedBudget() throws Exception {
+        ObjectMapper sdk = new dev.cdevents.config.CustomObjectMapper().customConfiguration();
+        Map<String, Object> args = Map.of("nested", List.of(new byte[]{1, 2, 3}, "a🙂".toCharArray(),
+                new int[]{4, 5}, new boolean[]{true}, 'z'));
+        assertEquals(sdk.writeValueAsString(args), sdk.writeValueAsString(EventLimits.arguments(args)));
+        Map<String, Object> fallback = Map.of("truncated", true);
+        assertEquals(fallback, EventLimits.arguments(Map.of("bytes", new byte[12288])));
+        assertEquals(fallback, EventLimits.arguments(Map.of("chars", new char[8192])));
+        assertEquals(fallback, EventLimits.arguments(Map.of("bytes", new byte[1024 * 1024])));
+        assertEquals(fallback, EventLimits.arguments(Map.of("chars", new char[1024 * 1024])));
     }
 }

@@ -12,6 +12,7 @@ import io.jenkins.plugins.cdevents.EventHandler;
 import io.jenkins.plugins.cdevents.EventState;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -23,16 +24,19 @@ public class FutureRunner {
 
     public static CompletableFuture<Void> captureEvent(EventState eventState, Run run, TaskListener listener,
                                                        String eventType) {
-        return RUNS.submit(() -> EventHandler.captureEvent(eventState, run, listener, eventType));
+        // The model no longer needs a build listener. Do not pin its output stream.
+        return RUNS.submit(new WeakReference<>(run),
+                source -> EventHandler.captureEvent(eventState, source, TaskListener.NULL, eventType));
     }
 
     public static CompletableFuture<Void> captureEvent(EventState eventState, Queue.WaitingItem item,
                                                        String eventType) {
-        return EVENTS.submit(() -> EventHandler.captureEvent(eventState, item, eventType));
+        return EVENTS.submit(new WeakReference<>(item),
+                source -> EventHandler.captureEvent(eventState, source, eventType));
     }
 
     public static CompletableFuture<Void> captureEvent(FlowNode node) {
-        return EVENTS.submit(() -> EventHandler.captureEvent(node));
+        return EVENTS.submit(new WeakReference<>(node), EventHandler::captureEvent);
     }
 
     public static Map<String, Map<String, Long>> statistics() {

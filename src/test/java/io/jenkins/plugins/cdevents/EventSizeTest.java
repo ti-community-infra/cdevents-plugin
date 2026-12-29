@@ -5,9 +5,9 @@ package io.jenkins.plugins.cdevents;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import hudson.EnvVars;
 import hudson.model.FreeStyleBuild;
 import hudson.model.ParametersAction;
+import hudson.model.Result;
 import hudson.model.StringParameterValue;
 import hudson.model.TaskListener;
 import io.cloudevents.CloudEvent;
@@ -64,7 +64,6 @@ class EventSizeTest {
     void limitsParameterValuesAndTheWholeMap() throws Exception {
         FreeStyleBuild run = build();
         doReturn(null).when(run).getResult();
-        doReturn(new EnvVars()).when(run).getEnvironment(any());
         String value = "x".repeat(64 * 1024);
         ParametersAction parameters = new ParametersAction(java.util.stream.IntStream.range(0, 20)
                 .mapToObj(i -> new StringParameterValue("P" + i, value)).toArray(StringParameterValue[]::new));
@@ -106,6 +105,37 @@ class EventSizeTest {
             assertEquals("compile", wire.at("/data/customData/stageName").asText());
             assertEquals("[truncated]", wire.at("/data/customData/log").asText());
             assertFalse(wire.path("data").path("customData").has("arguments"));
+        }
+    }
+
+    @Test
+    void readsOnlyBoundedScmParametersWithoutExpandingTheBuildEnvironment() throws Exception {
+        FreeStyleBuild run = build();
+        doReturn(Result.SUCCESS).when(run).getResult();
+        doThrow(new AssertionError("must not expand the build environment")).when(run).getEnvironment(any());
+        String template = "x".repeat(65536) + " report: ${BUILD_NUMBER} ".repeat(24);
+        StringParameterValue sensitive = spy(new StringParameterValue("GIT_URL", "private"));
+        doReturn(true).when(sensitive).isSensitive();
+        ParametersAction params = new ParametersAction(sensitive, new StringParameterValue("GIT_BRANCH", "main"),
+                new StringParameterValue("GIT_COMMIT", "abc"), new StringParameterValue("DATA", template));
+        doReturn(params).when(run).getAction(ParametersAction.class);
+        Jenkins jenkins = mock(Jenkins.class);
+        when(jenkins.getRootUrl()).thenReturn("https://ci.example/");
+        Authentication auth = mock(Authentication.class);
+        when(auth.getCredentials()).thenReturn("test");
+        try (MockedStatic<Jenkins> js = mockStatic(Jenkins.class)) {
+            js.when(Jenkins::get).thenReturn(jenkins);
+            js.when(Jenkins::getAuthentication2).thenReturn(auth);
+            for (CloudEvent event : List.of(BuildCDEvent.buildPipelineRunStartedModel(run, TaskListener.NULL),
+                    BuildCDEvent.buildPipelineRunFinishedModel(run, TaskListener.NULL))) {
+                JsonNode build = mapper.readTree(event.getData().toBytes()).at("/customData/build");
+                assertEquals("SUCCESS", build.path("status").asText());
+                assertEquals("https://ci.example/job/test/1/", build.path("fullUrl").asText());
+                assertEquals("main", build.at("/scmState/branch").asText());
+                assertEquals("abc", build.at("/scmState/commit").asText());
+                assertFalse(build.path("scmState").hasNonNull("url"));
+                assertTrue(build.at("/parameters/DATA").asText().endsWith("[truncated]"));
+            }
         }
     }
 }

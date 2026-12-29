@@ -125,13 +125,22 @@ The HTTP sink sends the encoded bytes directly.
 | Error message | 8 KiB UTF-8 |
 | Other text fields | 4 KiB UTF-8 per field, up to eight queue causes |
 
-Sensitive build parameters are excluded. Step arguments preserve simple scalar and container
-values. Unsupported objects become `[omitted]`, and oversized or deeply nested argument maps
-become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
+The plugin reads non-sensitive string and boolean build parameters directly. It skips other
+parameter types, leaves variable references literal, and never builds the full environment.
+SCM fields come from the retained `GIT_URL`, `GIT_BRANCH` and `GIT_COMMIT` parameters when present.
+
+Step arguments preserve simple scalar and container values. Byte arrays use Base64 strings
+and character arrays use JSON strings. Unsupported objects become `[omitted]`, and oversized
+or deeply nested argument maps become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
 
 For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
-`[truncated]` marker for longer logs. The plugin reads only the tail of the log. The complete log
-remains available in Jenkins.
+`[truncated]` marker for longer logs. For a truncated log the reader examines up to 8 KiB before
+the cut to discard partial Jenkins console annotations. The complete log stays in Jenkins.
+
+Before opening a step snapshot, the plugin checks the size of the log index because
+`FileLogStorage` scans the index even for a small tail. The event omits the log if the
+index is missing, unreadable, not a regular file or larger than 128 KiB at the time of
+the check. Jenkins can still append to the index during the read.
 
 Up to four step events per controller can carry logs at the same time, including while the sink
 sends them. Additional events proceed immediately without log text. The plugin also skips log
@@ -156,13 +165,20 @@ step events cannot fill their queue.
 | `runs` | Pipeline started and finished | 1 | 64 |
 | `events` | Queue entry, step started and step finished | 3 | 192 |
 
+Waiting tasks hold only weak references to the run, queue item or flow node. They do not
+hold the build listener. At dequeue time the worker drops events that have waited at least
+60 seconds or whose source has been garbage collected. Each drop
+completes the future exceptionally. A running worker may hold its source until delivery ends.
+
 When a queue fills, the plugin drops the new event and completes its future exceptionally.
 It never waits for a queue slot or sends an event on the Jenkins callback thread. Delivery order
 across queues is not guaranteed. Stopping the plugin cancels pending work and interrupts workers.
 
 Administrators can inspect the per-queue counters in the Jenkins Script Console with
 `println io.jenkins.plugins.cdevents.listeners.FutureRunner.statistics()`. Each snapshot includes
-active workers, queued tasks, and cumulative rejection and failure counts since plugin startup.
+active workers, queued tasks and cumulative counts since plugin startup. The counters track
+full or stopped queues (`rejected`), delivery failures (`failed`), stale events (`expired`)
+and reclaimed sources (`collected`).
 Warnings include these counts on the first occurrence and at powers of two to limit log volume.
 
 ## Changelog

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,13 +95,44 @@ class FutureRunnerTest {
     }
 
     @Test
+    void dropsCollectedAndExpiredSourcesBeforeDeliveryAndRecovers() throws Exception {
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicLong clock = new AtomicLong();
+        try (DeliveryQueue queue = new DeliveryQueue("test", 1, 3, clock::get)) {
+            WeakReference<Object> live = new WeakReference<>(queue);
+            CompletableFuture<Void> worker = queue.submit(live, ignored -> {
+                busy.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+            });
+            assertTrue(busy.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Void> old = queue.submit(live, ignored -> fail("stale delivery"));
+            clock.set(TimeUnit.SECONDS.toNanos(60));
+            WeakReference<Object> gone = new WeakReference<>(queue);
+            CompletableFuture<Void> lost = queue.submit(gone, ignored -> fail("collected delivery"));
+            gone.clear();
+            CompletableFuture<Void> fresh = queue.submit(live, value -> assertSame(queue, value));
+            release.countDown();
+            worker.get(5, TimeUnit.SECONDS);
+            assertInstanceOf(RejectedExecutionException.class, failure(old));
+            assertInstanceOf(RejectedExecutionException.class, failure(lost));
+            fresh.get(5, TimeUnit.SECONDS);
+            assertEquals(1L, queue.statistics().get("collected"));
+            assertEquals(1L, queue.statistics().get("expired"));
+            assertEquals(0L, queue.statistics().get("failed"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
     void aFailedDeliveryDoesNotDisableTheWorker() throws Exception {
         try (DeliveryQueue queue = new DeliveryQueue("test", 1, 1)) {
             IOException cause = new IOException("unreachable");
-            assertSame(cause, failure(queue.submit(() -> {
+            assertSame(cause, failure(queue.submit(new WeakReference<>(queue), ignored -> {
                 throw cause;
             })));
-            CompletableFuture<Void> next = queue.submit(() -> assertTrue(Thread.currentThread().isDaemon()));
+            CompletableFuture<Void> next = queue.submit(new WeakReference<>(queue), ignored -> assertTrue(Thread.currentThread().isDaemon()));
             next.get(5, TimeUnit.SECONDS);
             assertEquals(1L, queue.statistics().get("failed"));
             assertEquals(0L, queue.statistics().get("queued"));
@@ -121,19 +154,19 @@ class FutureRunnerTest {
         CompletableFuture<Void> worker;
         CompletableFuture<Void> pending;
         try {
-            worker = queue.submit(() -> {
+            worker = queue.submit(new WeakReference<>(queue), ignored -> {
                 running.countDown();
                 new CountDownLatch(1).await(15, TimeUnit.SECONDS);
             });
             assertTrue(running.await(5, TimeUnit.SECONDS));
-            pending = queue.submit(() -> fail("queued work must be discarded on shutdown"));
+            pending = queue.submit(new WeakReference<>(queue), ignored -> fail("queued work must be discarded on shutdown"));
         } finally {
             queue.close();
         }
         assertInstanceOf(InterruptedException.class, failure(worker));
         assertTrue(pending.isCancelled());
         assertInstanceOf(RejectedExecutionException.class,
-                failure(queue.submit(() -> fail("stopped queue accepted work"))));
+                failure(queue.submit(new WeakReference<>(queue), ignored -> fail("stopped queue accepted work"))));
         assertEquals(0L, queue.statistics().get("queued"));
         assertEquals(1L, queue.statistics().get("rejected"));
     }

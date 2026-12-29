@@ -3,6 +3,7 @@
  */
 package io.jenkins.plugins.cdevents.util;
 
+import hudson.console.HyperlinkNote;
 import hudson.console.AnnotatedLargeText;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -12,6 +13,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -55,10 +58,11 @@ class StepLogReaderTest {
     void seeksPastThePrefixOfALargeLog() throws IOException {
         AnnotatedLargeText<?> log = mock(AnnotatedLargeText.class);
         long size = 64L * 1024 * 1024;
-        long offset = size - 65536 + "[truncated]\n".length();
+        long offset = size - 65536 + "[truncated]\n".length() - 8192;
         when(log.length()).thenReturn(size);
         doAnswer(invocation -> {
             OutputStream output = invocation.getArgument(1);
+            output.write(new byte[8192]);
             output.write("last error".getBytes(UTF_8));
             return size;
         }).when(log).writeRawLogTo(eq(offset), any(OutputStream.class));
@@ -106,5 +110,36 @@ class StepLogReaderTest {
         Path file = Files.write(directory.resolve("binary"), bytes);
         String text = StepLogCapture.readStepLog(new AnnotatedLargeText<>(file.toFile(), UTF_8, true, null));
         assertTrue(text.getBytes(UTF_8).length <= 65536);
+    }
+
+    @Test
+    void cutsInsideConsoleNotesWithoutLeavingEncodedFragments() throws Exception {
+        String note = new HyperlinkNote("https://example.org/", 4).encode();
+        int capacity = 65536 - "[truncated]\n".length();
+        for (int cut : new int[]{1, note.length() / 2, note.length() - 2, note.length()}) {
+            String tail = "test" + "a".repeat(capacity - (note.length() - cut) - 4);
+            String input = "prefix to ignore\n" + note + tail;
+            assertEquals("[truncated]\n" + tail, capture(input), "cut at " + cut);
+        }
+    }
+
+    @Test
+    void handlesNotesLargerThanTheLookbehind() throws Exception {
+        byte[] random = new byte[12000];
+        new Random(23).nextBytes(random);
+        String url = "https://example.org/" + Base64.getUrlEncoder().encodeToString(random);
+        String note = new HyperlinkNote(url, 4).encode();
+        assertTrue(note.length() > 9000);
+        int capacity = 65536 - "[truncated]\n".length();
+        for (int cut : new int[]{8193, 9000}) {
+            String tail = "test" + "x".repeat(capacity - (note.length() - cut) - 4);
+            assertEquals("[truncated]\n" + tail, capture(note + tail));
+        }
+    }
+
+    @Test
+    void doesNotTreatAnOrdinaryAnsiResetAsAConsoleNote() throws Exception {
+        String tail = "red\u001b[0m" + "x".repeat(65536 - "[truncated]\nred\u001b[0m".length());
+        assertEquals("[truncated]\n" + tail, capture("prefix with spaces\n" + tail));
     }
 }

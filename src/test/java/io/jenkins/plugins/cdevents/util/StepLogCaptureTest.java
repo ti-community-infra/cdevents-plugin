@@ -100,6 +100,7 @@ class StepLogCaptureTest {
         FlowNode parent = mock(FlowNode.class, RETURNS_DEEP_STUBS);
         when(parent.getId()).thenReturn("7");
         FlowExecutionOwner owner = parent.getExecution().getOwner();
+        doReturn(mock(FlowExecutionOwner.Executable.class)).when(owner).getExecutable();
         LogAction action = mock(LogAction.class);
         doReturn(action).when(parent).getAction(LogAction.class);
         doReturn(null).when(parent).getAction(ArgumentsAction.class);
@@ -172,6 +173,38 @@ class StepLogCaptureTest {
             assertTrue(log.startsWith("[truncated]\n"));
             assertTrue(log.endsWith("END\n"));
             return true;
+        }
+    }
+
+    @Test
+    void skipsOversizedOrMissingIndexesBeforeAskingStorageToScan() throws Exception {
+        Path log = Files.writeString(directory.resolve("custom-log"), "done");
+        Path index = directory.resolve("custom-log-index");
+        FileLogStorage storage = spy((FileLogStorage) FileLogStorage.forFile(log.toFile()));
+        FlowNode parent = mock(FlowNode.class, RETURNS_DEEP_STUBS);
+        when(parent.getId()).thenReturn("7");
+        FlowExecution execution = parent.getExecution();
+        FlowExecutionOwner owner = execution.getOwner();
+        doReturn(mock(FlowExecutionOwner.Executable.class)).when(owner).getExecutable();
+        doReturn(mock(LogAction.class)).when(parent).getAction(LogAction.class);
+        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
+             StepLogCapture logs = StepLogCapture.tryOpen()) {
+            lookup.when(() -> LogStorage.of(owner)).thenReturn(storage);
+            listener.onRunning(execution);
+            StageModel stage = new StageModel();
+            logs.capture(parent, stage);
+            try (RandomAccessFile file = new RandomAccessFile(index.toFile(), "rw")) {
+                file.setLength(128 * 1024 + 1);
+            }
+            logs.capture(parent, stage);
+            verify(storage, never()).stepLog(any(), anyBoolean());
+            assertNull(stage.getLog());
+            Files.writeString(index, "0 7\n");
+            logs.capture(parent, stage);
+            boolean streaming = FileLogStorage.class.getResource("FileLogStorage$StreamingStepLog.class") != null;
+            assertEquals(streaming ? "done" : null, stage.getLog());
+        } finally {
+            listener.onCompleted(execution);
         }
     }
 }
