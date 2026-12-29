@@ -19,6 +19,8 @@ import io.cloudevents.core.v03.CloudEventBuilder;
 import io.jenkins.plugins.cdevents.models.JobModel;
 import io.jenkins.plugins.cdevents.models.QueuedJobModel;
 import io.jenkins.plugins.cdevents.models.StageModel;
+import io.jenkins.plugins.cdevents.util.BoundedJson;
+import io.jenkins.plugins.cdevents.util.EventLimits;
 import io.jenkins.plugins.cdevents.util.ModelBuilder;
 import io.jenkins.plugins.cdevents.util.OutcomeMapper;
 import io.jenkins.plugins.cdevents.util.StepLogCapture;
@@ -26,8 +28,6 @@ import org.jenkinsci.plugins.workflow.actions.ErrorAction;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
 import java.io.IOException;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -40,6 +40,7 @@ public class BuildCDEvent {
     // SDK 0.1.2 logs the entire JSON payload at INFO in cdEventAsCloudEvent.
     // Keep its validation and v0.3 envelope without logging step output.
     private static CloudEvent toCloudEvent(CDEvent event) {
+        byte[] data = BoundedJson.data(event);
         if (!CDEvents.validateCDEvent(event)) {
             throw new CDEventsException("CDEvent validation failed against schema URL - " + event.schemaURL());
         }
@@ -48,7 +49,7 @@ public class BuildCDEvent {
                 .withSource(event.getContext().getSource())
                 .withType(event.getContext().getType())
                 .withDataContentType("application/json")
-                .withData(CDEvents.cdEventAsJson(event).getBytes(StandardCharsets.UTF_8))
+                .withData(data)
                 .withTime(OffsetDateTime.now())
                 .build();
     }
@@ -56,15 +57,15 @@ public class BuildCDEvent {
     public static CloudEvent buildPipelineRunStartedModel(Run run,
                                                           TaskListener listener) throws IOException,
             InterruptedException {
-        String pipelineFullName = run.getParent().getFullDisplayName();
+        String pipelineFullName = EventLimits.field(run.getParent().getFullDisplayName());
         JobModel pipelineData = ModelBuilder.buildJobModel(run.getParent(), run, listener);
         LOGGER.log(Level.INFO, "Building PipelineRunStarted model for " + pipelineFullName);
 
         PipelineRunStartedCDEvent event = new PipelineRunStartedCDEvent();
-        event.setSubjectId(run.getId());
-        event.setSource(URI.create(run.getUrl()));
+        event.setSubjectId(EventLimits.field(run.getId()));
+        event.setSource(EventLimits.source(run.getUrl()));
         event.setSubjectPipelineName(pipelineFullName);
-        event.setSubjectUrl(URI.create(run.getUrl()));
+        event.setSubjectUrl(EventLimits.source(run.getUrl()));
         event.setCustomData(pipelineData);
         event.setCustomDataContentType("application/json");
 
@@ -74,7 +75,7 @@ public class BuildCDEvent {
     public static CloudEvent buildPipelineRunFinishedModel(Run run,
                                                            TaskListener listener) throws IOException,
             InterruptedException {
-        String pipelineFullName = run.getParent().getFullDisplayName();
+        String pipelineFullName = EventLimits.field(run.getParent().getFullDisplayName());
         JobModel pipelineData = ModelBuilder.buildJobModel(run.getParent(), run, listener);
         LOGGER.log(Level.INFO, "Building PipelineRunFinished model for " + pipelineFullName);
 
@@ -91,25 +92,25 @@ public class BuildCDEvent {
 
         PipelineRunFinishedCDEvent event = new PipelineRunFinishedCDEvent();
 
-        event.setSubjectId(run.getId());
-        event.setSource(URI.create(run.getUrl()));
+        event.setSubjectId(EventLimits.field(run.getId()));
+        event.setSource(EventLimits.source(run.getUrl()));
         event.setSubjectPipelineName(pipelineFullName);
         event.setCustomData(pipelineData);
         event.setCustomDataContentType("application/json");
         event.setSubjectOutcome(outcome);
-        event.setSubjectErrors(errors);
+        event.setSubjectErrors(EventLimits.error(errors));
 
         return toCloudEvent(event);
     }
 
     public static CloudEvent buildPipelineRunQueuedModel(Queue.WaitingItem item) {
-        String pipelineFullName = item.task.getFullDisplayName();
+        String pipelineFullName = EventLimits.field(item.task.getFullDisplayName());
         QueuedJobModel pipelineData = ModelBuilder.buildQueuedJobModel(item);
         LOGGER.log(Level.INFO, "Building PipelineRunQueued model for " + pipelineFullName);
 
         PipelineRunQueuedCDEvent event = new PipelineRunQueuedCDEvent();
         event.setSubjectId(String.valueOf(item.getId()));
-        event.setSource(URI.create(item.task.getUrl()));
+        event.setSource(EventLimits.source(item.task.getUrl()));
         event.setSubjectPipelineName(pipelineFullName);
         event.setCustomData(pipelineData);
         event.setCustomDataContentType("application/json");
@@ -118,17 +119,17 @@ public class BuildCDEvent {
     }
 
     public static CloudEvent buildTaskRunStartedModel(Run run, FlowNode node) {
-        String displayName = run.getParent().getFullDisplayName();
+        String displayName = EventLimits.field(run.getParent().getFullDisplayName());
         StageModel taskRunData = ModelBuilder.buildTaskModel(run, node);
         LOGGER.info("Building TaskRunStarted model for " + displayName);
 
         TaskRunStartedCDEvent event = new TaskRunStartedCDEvent();
 
-        event.setSource(URI.create(run.getUrl()));
-        event.setSubjectId(run.getId());
+        event.setSource(EventLimits.source(run.getUrl()));
+        event.setSubjectId(EventLimits.field(run.getId()));
         event.setSubjectTaskName(displayName);
-        event.setSubjectPipelineRunId(run.getId());
-        event.setSubjectPipelineRunSource(URI.create(run.getUrl()));
+        event.setSubjectPipelineRunId(EventLimits.field(run.getId()));
+        event.setSubjectPipelineRunSource(EventLimits.source(run.getUrl()));
         event.setCustomData(taskRunData);
         event.setCustomDataContentType("application/json");
 
@@ -142,7 +143,7 @@ public class BuildCDEvent {
     }
 
     static CloudEvent buildTaskRunFinishedModel(Run run, FlowNode node, StepLogCapture logs) {
-        String displayName = run.getParent().getFullDisplayName();
+        String displayName = EventLimits.field(run.getParent().getFullDisplayName());
         StageModel taskRunData = ModelBuilder.buildTaskModel(node, logs);
 
         String errors;
@@ -159,16 +160,16 @@ public class BuildCDEvent {
         LOGGER.info("Building TaskRunFinished model for " + displayName);
 
         TaskRunFinishedCDEvent event = new TaskRunFinishedCDEvent();
-        event.setSource(URI.create(run.getUrl()));
-        event.setSubjectId(run.getId());
+        event.setSource(EventLimits.source(run.getUrl()));
+        event.setSubjectId(EventLimits.field(run.getId()));
         event.setSubjectTaskName(displayName);
-        event.setSubjectPipelineRunId(run.getId());
-        event.setSubjectPipelineRunSource(URI.create(run.getUrl()));
+        event.setSubjectPipelineRunId(EventLimits.field(run.getId()));
+        event.setSubjectPipelineRunSource(EventLimits.source(run.getUrl()));
         event.setCustomData(taskRunData);
         event.setCustomDataContentType("application/json");
 
         event.setSubjectOutcome(outcome);
-        event.setSubjectErrors(errors);
+        event.setSubjectErrors(EventLimits.error(errors));
 
         return toCloudEvent(event);
     }

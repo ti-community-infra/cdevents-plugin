@@ -3,10 +3,13 @@
  */
 package io.jenkins.plugins.cdevents.util;
 
+import hudson.Extension;
 import hudson.console.AnnotatedLargeText;
 import hudson.console.PlainTextConsoleOutputStream;
 import io.jenkins.plugins.cdevents.models.StageModel;
 import org.jenkinsci.plugins.workflow.actions.LogAction;
+import org.jenkinsci.plugins.workflow.flow.FlowExecution;
+import org.jenkinsci.plugins.workflow.flow.FlowExecutionListener;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.log.FileLogStorage;
 import org.jenkinsci.plugins.workflow.log.LogStorage;
@@ -18,6 +21,9 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -34,6 +40,37 @@ public final class StepLogCapture implements AutoCloseable {
     // any caller can seek. Fail closed if the streaming implementation is absent.
     private static final boolean STREAMING =
             FileLogStorage.class.getResource("FileLogStorage$StreamingStepLog.class") != null;
+
+    // LogStorage.of() creates an entry in workflow-api's global file cache. A delayed
+    // worker calling it after the build listener closes would recreate that entry
+    // with no future close. Only resolve storage during the active flow lifecycle.
+    private static final Map<FlowExecution, FileLogStorage> ACTIVE =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    @Extension
+    public static final class StorageListener extends FlowExecutionListener {
+        @Override
+        @SuppressRestrictedWarnings(LogStorage.class)
+        public void onRunning(FlowExecution execution) {
+            if (!STREAMING || execution.isComplete()) {
+                return;
+            }
+            LogStorage storage = LogStorage.of(execution.getOwner());
+            if (storage instanceof FileLogStorage) {
+                ACTIVE.put(execution, (FileLogStorage) storage);
+            }
+        }
+
+        @Override
+        public void onResumed(FlowExecution execution) {
+            onRunning(execution);
+        }
+
+        @Override
+        public void onCompleted(FlowExecution execution) {
+            ACTIVE.remove(execution);
+        }
+    }
 
     private boolean acquired;
 
@@ -53,21 +90,15 @@ public final class StepLogCapture implements AutoCloseable {
         }
     }
 
-    // LogAction alone cannot identify an eager backend before it allocates the log.
-    // Limit the beta API dependency to the storage check and snapshot read.
-    @SuppressRestrictedWarnings(LogStorage.class)
+    @SuppressRestrictedWarnings(FileLogStorage.class)
     void capture(FlowNode parent, StageModel stage) {
         if (!acquired || !STREAMING) {
             return;
         }
         try {
-            if (parent.getAction(LogAction.class) == null) {
-                return;
-            }
-            LogStorage storage = LogStorage.of(parent.getExecution().getOwner());
-            if (storage instanceof FileLogStorage) {
-                // Read the completed parent's snapshot directly. Arbitrary LogAction
-                // implementations can buffer the whole log in getLogText().
+            FlowExecution execution = parent.getExecution();
+            FileLogStorage storage = ACTIVE.get(execution);
+            if (storage != null && !execution.isComplete() && parent.getAction(LogAction.class) != null) {
                 stage.setLog(readStepLog(storage.stepLog(parent, true)));
             }
         } catch (IOException | RuntimeException e) {

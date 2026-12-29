@@ -12,11 +12,12 @@ import com.amazonaws.services.kinesis.AmazonKinesisClientBuilder;
 import com.amazonaws.services.kinesis.model.PutRecordRequest;
 import com.amazonaws.services.kinesis.model.PutRecordResult;
 import io.cloudevents.CloudEvent;
-import io.cloudevents.jackson.JsonFormat;
 import io.jenkins.plugins.cdevents.CDEventsGlobalConfig;
 import io.jenkins.plugins.cdevents.CDEventsSink;
+import io.jenkins.plugins.cdevents.util.BoundedJson;
 import jenkins.model.Jenkins;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.logging.Logger;
 
@@ -78,11 +79,11 @@ public class KinesisSink extends CDEventsSink {
     }
 
     @Override
-    public void sendCloudEvent(CloudEvent cloudEvent) {
+    public void sendCloudEvent(CloudEvent cloudEvent) throws IOException {
         PutRecordRequest putRecordRequest = new PutRecordRequest();
         putRecordRequest.setStreamName(streamName);
 
-        ByteBuffer serialized = ByteBuffer.wrap(new JsonFormat().serialize(cloudEvent));
+        ByteBuffer serialized = ByteBuffer.wrap(BoundedJson.structured(cloudEvent));
         putRecordRequest.setData(serialized);
 
         putRecordRequest.setPartitionKey(cloudEvent.getType());

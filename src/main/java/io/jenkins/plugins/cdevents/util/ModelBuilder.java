@@ -23,15 +23,15 @@ public class ModelBuilder {
 
         JobModel jobModel = new JobModel();
 
-        jobModel.setName(parent.getName());
-        jobModel.setDisplayName(parent.getDisplayName());
-        jobModel.setUrl(parent.getUrl());
+        jobModel.setName(EventLimits.field(parent.getName()));
+        jobModel.setDisplayName(EventLimits.field(parent.getDisplayName()));
+        jobModel.setUrl(EventLimits.field(parent.getUrl()));
 
         String userName = Jenkins.getAuthentication2().getCredentials().toString();
         User user = Jenkins.get().getUser(userName);
         if (user != null) {
-            jobModel.setUserId(user.getId());
-            jobModel.setUserName(user.getFullName());
+            jobModel.setUserId(EventLimits.field(user.getId()));
+            jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
 
         Result result = run.getResult();
@@ -39,17 +39,11 @@ public class ModelBuilder {
         BuildModel buildModel = new BuildModel();
         buildModel.setNumber(run.getNumber());
         buildModel.setQueueId(run.getQueueId());
-        buildModel.setUrl(run.getUrl());
+        buildModel.setUrl(EventLimits.field(run.getUrl()));
         buildModel.setDuration(run.getDuration());
         ParametersAction parametersAction = run.getAction(ParametersAction.class);
         if (parametersAction != null) {
-            EnvVars envVars = new EnvVars();
-            for (ParameterValue parameterValue : parametersAction.getParameters()) {
-                if (!parameterValue.isSensitive()) {
-                    parameterValue.buildEnvironment(run, envVars);
-                }
-            }
-            buildModel.setParameters(envVars);
+            buildModel.setParameters(EventLimits.parameters(run, parametersAction));
         }
         jobModel.setBuild(buildModel);
 
@@ -57,20 +51,20 @@ public class ModelBuilder {
 
         ScmState scmState = new ScmState();
         if (envVars.get("GIT_URL") != null) {
-            scmState.setUrl(envVars.get("GIT_URL"));
+            scmState.setUrl(EventLimits.field(envVars.get("GIT_URL")));
         }
         if (envVars.get("GIT_BRANCH") != null) {
-            scmState.setBranch(envVars.get("GIT_BRANCH"));
+            scmState.setBranch(EventLimits.field(envVars.get("GIT_BRANCH")));
         }
         if (envVars.get("GIT_COMMIT") != null) {
-            scmState.setCommit(envVars.get("GIT_COMMIT"));
+            scmState.setCommit(EventLimits.field(envVars.get("GIT_COMMIT")));
         }
         buildModel.setScmState(scmState);
         if (result != null) {
             buildModel.setStatus(result.toString());
         }
         if (rootUrl != null) {
-            buildModel.setFullUrl(rootUrl + run.getUrl());
+            buildModel.setFullUrl(EventLimits.field(rootUrl) + EventLimits.field(run.getUrl()));
         }
 
         return jobModel;
@@ -81,18 +75,19 @@ public class ModelBuilder {
 
         QueuedJobModel jobModel = new QueuedJobModel();
 
-        jobModel.setName(item.task.getFullDisplayName());
-        jobModel.setUrl(rootUrl + item.task.getUrl() + item.getId() + '/');
+        jobModel.setName(EventLimits.field(item.task.getFullDisplayName()));
+        jobModel.setUrl(EventLimits.field(rootUrl) + EventLimits.field(item.task.getUrl()) + item.getId() + '/');
         jobModel.setId(item.getId());
 
         String userName = Jenkins.getAuthentication2().getCredentials().toString();
         User user = Jenkins.get().getUser(userName);
         if (user != null) {
-            jobModel.setUserId(user.getId());
-            jobModel.setUserName(user.getFullName());
+            jobModel.setUserId(EventLimits.field(user.getId()));
+            jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
 
-        item.getCauses().forEach(cause -> jobModel.addCause(cause.getShortDescription()));
+        item.getCauses().stream().limit(8)
+                .forEach(cause -> jobModel.addCause(EventLimits.field(cause.getShortDescription())));
 
         return jobModel;
     }
@@ -109,9 +104,9 @@ public class ModelBuilder {
     private static StageModel taskMetadata(FlowNode node) {
         StageModel stageModel = new StageModel();
 
-        stageModel.setStageName(node.getDisplayName());
+        stageModel.setStageName(EventLimits.field(node.getDisplayName()));
         try {
-            stageModel.setStageNodeUrl(node.getUrl());
+            stageModel.setStageNodeUrl(EventLimits.field(node.getUrl()));
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -126,7 +121,7 @@ public class ModelBuilder {
             stepEndNode.getParents().forEach(parent -> {
                 ArgumentsAction argumentsAction = parent.getAction(ArgumentsAction.class);
                 if (argumentsAction != null) {
-                    stageModel.setArguments(argumentsAction.getArguments());
+                    stageModel.setArguments(EventLimits.arguments(argumentsAction.getArguments()));
                 }
 
                 logs.capture(parent, stageModel);

@@ -14,6 +14,7 @@ import io.jenkins.plugins.cdevents.sinks.SyslogSink;
 import org.jenkinsci.plugins.workflow.actions.ArgumentsAction;
 import org.jenkinsci.plugins.workflow.actions.LogAction;
 import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
+import org.jenkinsci.plugins.workflow.flow.FlowExecution;
 import org.jenkinsci.plugins.workflow.flow.FlowExecutionOwner;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.log.FileLogStorage;
@@ -41,6 +42,31 @@ import static org.mockito.Mockito.*;
 class StepLogCaptureTest {
     @TempDir
     Path directory;
+    private final StepLogCapture.StorageListener listener = new StepLogCapture.StorageListener();
+
+    @Test
+    void lateEventsNeverReopenClosedStorage() {
+        FlowNode parent = mock(FlowNode.class, RETURNS_DEEP_STUBS);
+        FlowExecution execution = parent.getExecution();
+        FlowExecutionOwner owner = execution.getOwner();
+        doReturn(mock(LogAction.class)).when(parent).getAction(LogAction.class);
+        FileLogStorage storage = mock(FileLogStorage.class);
+        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
+             StepLogCapture logs = StepLogCapture.tryOpen()) {
+            lookup.when(() -> LogStorage.of(owner)).thenReturn(storage);
+            listener.onResumed(execution);
+            listener.onCompleted(execution);
+            lookup.clearInvocations();
+            StageModel stage = new StageModel();
+            logs.capture(parent, stage);
+            when(execution.isComplete()).thenReturn(true);
+            listener.onRunning(execution);
+            logs.capture(parent, stage);
+            assertNull(stage.getLog());
+            lookup.verifyNoInteractions();
+            verifyNoInteractions(storage);
+        }
+    }
 
     @Test
     void neverOpensAnUnknownLogBackend() {
@@ -52,6 +78,7 @@ class StepLogCaptureTest {
         try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
              StepLogCapture logs = StepLogCapture.tryOpen()) {
             lookup.when(() -> LogStorage.of(owner)).thenReturn(other);
+            listener.onRunning(parent.getExecution());
             StageModel stage = new StageModel();
             logs.capture(parent, stage);
             assertNull(stage.getLog());
@@ -77,6 +104,10 @@ class StepLogCaptureTest {
         doReturn(action).when(parent).getAction(LogAction.class);
         doReturn(null).when(parent).getAction(ArgumentsAction.class);
         StepEndNode end = completedStep(parent);
+        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class)) {
+            lookup.when(() -> LogStorage.of(owner)).thenReturn(storage);
+            listener.onRunning(parent.getExecution());
+        }
 
         // No delivery can finish until all events, including those without logs,
         // have reached the sink. This also detects blocking admission.
@@ -87,7 +118,7 @@ class StepLogCaptureTest {
         boolean streaming = FileLogStorage.class.getResource("FileLogStorage$StreamingStepLog.class") != null;
         try {
             for (int i = 0; i < count; i++) {
-                deliveries.add(pool.submit(() -> deliver(end, storage, owner, atSink)));
+                deliveries.add(pool.submit(() -> deliver(end, atSink)));
             }
             int withLogs = 0;
             for (Future<Boolean> result : deliveries) {
@@ -100,7 +131,8 @@ class StepLogCaptureTest {
         } finally {
             pool.shutdownNow();
         }
-        assertEquals(streaming, deliver(end, storage, owner, new CyclicBarrier(1)));
+        assertEquals(streaming, deliver(end, new CyclicBarrier(1)));
+        listener.onCompleted(parent.getExecution());
         verify(action, never()).getLogText();
     }
 
@@ -118,16 +150,13 @@ class StepLogCaptureTest {
         return end;
     }
 
-    private boolean deliver(StepEndNode end, LogStorage storage, FlowExecutionOwner owner,
-                            CyclicBarrier atSink) throws Exception {
-        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
-             MockedStatic<CDEventsGlobalConfig> config = mockStatic(CDEventsGlobalConfig.class, RETURNS_DEEP_STUBS);
+    private boolean deliver(StepEndNode end, CyclicBarrier atSink) throws Exception {
+        try (MockedStatic<CDEventsGlobalConfig> config = mockStatic(CDEventsGlobalConfig.class, RETURNS_DEEP_STUBS);
              MockedConstruction<SyslogSink> sinks = mockConstruction(SyslogSink.class, (sink, context) ->
                      doAnswer(invocation -> {
                          atSink.await(20, TimeUnit.SECONDS);
                          return null;
                      }).when(sink).sendCloudEvent(any()))) {
-            lookup.when(() -> LogStorage.of(owner)).thenReturn(storage);
             config.when(() -> CDEventsGlobalConfig.get().getSinkType()).thenReturn("syslog");
             EventHandler.captureEvent(end);
             assertFalse(atSink.isBroken());

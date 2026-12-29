@@ -13,6 +13,7 @@ import dev.cdevents.constants.CDEventConstants;
 import dev.cdevents.events.PipelineRunFinishedCDEvent;
 import io.cloudevents.CloudEvent;
 import io.jenkins.plugins.cdevents.CDEventsGlobalConfig;
+import io.jenkins.plugins.cdevents.util.BoundedJson;
 import jenkins.model.Jenkins;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -26,10 +27,11 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -38,13 +40,12 @@ import static org.mockito.Mockito.when;
 class HttpSinkTest {
 
     @Test
-    void serializeCloudEvent_returnsStructuredJson() throws Exception {
+    void encodesStructuredJson() throws Exception {
         CloudEvent cloudEvent = pipelineRunFinishedEvent();
 
-        String payload = HttpSink.serializeCloudEvent(cloudEvent);
+        byte[] payload = BoundedJson.structured(cloudEvent);
         JsonNode root = new ObjectMapper().readTree(payload);
 
-        assertFalse(payload.startsWith("CloudEvent{"));
         assertEquals("dev.cdevents.pipelinerun.finished.0.1.0", root.get("type").asText());
         assertEquals("0.3", root.get("specversion").asText());
         assertEquals("application/json", root.get("datacontenttype").asText());
@@ -55,8 +56,10 @@ class HttpSinkTest {
     @Test
     void sendCloudEvent_usesHttpStatusForPlainTextResponse() throws Exception {
         AtomicInteger status = new AtomicInteger(200);
+        AtomicReference<byte[]> request = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.createContext("/", exchange -> {
+            request.set(exchange.getRequestBody().readAllBytes());
             byte[] response = "OK".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status.get(), response.length);
             exchange.getResponseBody().write(response);
@@ -72,7 +75,9 @@ class HttpSinkTest {
             mockConfig.when(CDEventsGlobalConfig::get).thenReturn(config);
             when(config.getHttpSinkUrl()).thenReturn("http://localhost:" + server.getAddress().getPort() + "/");
 
-            assertDoesNotThrow(() -> new HttpSink().sendCloudEvent(pipelineRunFinishedEvent()));
+            CloudEvent event = pipelineRunFinishedEvent();
+            assertDoesNotThrow(() -> new HttpSink().sendCloudEvent(event));
+            assertArrayEquals(BoundedJson.structured(event), request.get());
 
             status.set(500);
             IOException error = assertThrows(IOException.class,

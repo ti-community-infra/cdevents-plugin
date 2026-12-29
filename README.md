@@ -109,6 +109,26 @@ adapters.
 | ![Kinesis](images/plugin-config-kinesis.png) | Kinesis   | Use `Kinesis` to send the CDEvents to an [AWS Kinesis](https://aws.amazon.com/kinesis/) Data Stream to capture, process, and store the CDEvents. |
 | ![HTTP](images/plugin-config-http.png)       | HTTP      | Use `HTTP` to send the CDEvents to an HTTPEndpoint.                                                                                              |
 
+### Event size limits
+
+All sinks use compact structured JSON. The plugin limits each encoded CloudEvent to 256 KiB,
+reserving 16 KiB for envelope attributes. If the event data exceeds its budget after JSON escaping,
+the plugin retries with the original context and subject, including the outcome, and replaces
+optional data with a truncation marker. Step events also retain their stage name and URL.
+The HTTP sink sends the encoded bytes directly.
+
+| Data | Limit |
+| --- | --- |
+| Individual build parameter value | 4 KiB UTF-8 |
+| Build parameters | 32 KiB JSON, omitting remaining entries when full |
+| Step arguments | 16 KiB JSON, up to eight nesting levels |
+| Error message | 8 KiB UTF-8 |
+| Other text fields | 4 KiB UTF-8 per field, up to eight queue causes |
+
+Sensitive build parameters are excluded. Step arguments preserve simple scalar and container
+values. Unsupported objects become `[omitted]`, and oversized or deeply nested argument maps
+become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
+
 For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
 `[truncated]` marker for longer logs. The plugin reads only the tail of the log. The complete log
 remains available in Jenkins.
@@ -117,7 +137,9 @@ Up to four step events per controller can carry logs at the same time, including
 sends them. Additional events proceed immediately without log text. The plugin also skips log
 text when the storage backend lacks the streaming Jenkins Pipeline `FileLogStorage` implementation,
 when the log exceeds its snapshot size during a read, or when a read fails. This includes older
-`workflow-api` versions that load the full step into memory.
+`workflow-api` versions that load the full step into memory. Storage is resolved only when a
+Pipeline starts running or resumes. After completion, delayed events omit log text so they
+cannot reopen the closed build's log storage.
 
 The HTTP sink logs the response status only. Each request allows 3 seconds to acquire a connection,
 3 seconds to connect, and 10 seconds of socket read inactivity. These limits do not impose a
