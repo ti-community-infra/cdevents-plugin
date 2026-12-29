@@ -6,24 +6,16 @@
 package io.jenkins.plugins.cdevents.util;
 
 import hudson.EnvVars;
-import hudson.console.AnnotatedLargeText;
-import hudson.console.PlainTextConsoleOutputStream;
 import hudson.model.*;
 import io.jenkins.plugins.cdevents.models.*;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.workflow.actions.ArgumentsAction;
-import org.jenkinsci.plugins.workflow.actions.LogAction;
 import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
 public class ModelBuilder {
-
-    private static final int MAX_STEP_LOG_BYTES = 64 * 1024;
-    private static final String TRUNCATED = "[truncated]\n";
 
     public static JobModel buildJobModel(Job parent, Run run, TaskListener listener) throws IOException, InterruptedException {
 
@@ -106,6 +98,15 @@ public class ModelBuilder {
     }
 
     public static StageModel buildTaskModel(Run run, FlowNode node) {
+        if (!(node instanceof StepEndNode)) {
+            return taskMetadata(node);
+        }
+        try (StepLogCapture logs = StepLogCapture.tryOpen()) {
+            return buildTaskModel(node, logs);
+        }
+    }
+
+    private static StageModel taskMetadata(FlowNode node) {
         StageModel stageModel = new StageModel();
 
         stageModel.setStageName(node.getDisplayName());
@@ -115,6 +116,11 @@ public class ModelBuilder {
             throw new RuntimeException(e);
         }
 
+        return stageModel;
+    }
+
+    public static StageModel buildTaskModel(FlowNode node, StepLogCapture logs) {
+        StageModel stageModel = taskMetadata(node);
         if (node instanceof StepEndNode) {
             StepEndNode stepEndNode = (StepEndNode) node;
             stepEndNode.getParents().forEach(parent -> {
@@ -123,39 +129,10 @@ public class ModelBuilder {
                     stageModel.setArguments(argumentsAction.getArguments());
                 }
 
-                LogAction logAction = parent.getAction(LogAction.class);
-                if (logAction != null) {
-                    try {
-                        stageModel.setLog(readStepLog(logAction.getLogText()));
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                }
+                logs.capture(parent, stageModel);
             });
         }
 
         return stageModel;
-    }
-
-    static String readStepLog(AnnotatedLargeText<?> logText) throws IOException {
-        // Jenkins exposes byte offsets. Seek before reading so large steps never fill a StringWriter.
-        long length = logText.length();
-        long start = length > MAX_STEP_LOG_BYTES ? length - MAX_STEP_LOG_BYTES + TRUNCATED.length() : 0;
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        // Close the filter to flush the final line even if it has no trailing newline.
-        try (PlainTextConsoleOutputStream plain = new PlainTextConsoleOutputStream(output)) {
-            long unused = logText.writeRawLogTo(start, plain);
-        }
-        if (start == 0) {
-            return output.toString(StandardCharsets.UTF_8);
-        }
-
-        // Workflow step logs use UTF-8. The offset may land inside a code point.
-        byte[] tail = output.toByteArray();
-        int offset = 0;
-        while (offset < tail.length && (tail[offset] & 0xc0) == 0x80) {
-            offset++;
-        }
-        return TRUNCATED + new String(tail, offset, tail.length - offset, StandardCharsets.UTF_8);
     }
 }

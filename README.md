@@ -109,9 +109,18 @@ adapters.
 | ![Kinesis](images/plugin-config-kinesis.png) | Kinesis   | Use `Kinesis` to send the CDEvents to an [AWS Kinesis](https://aws.amazon.com/kinesis/) Data Stream to capture, process, and store the CDEvents. |
 | ![HTTP](images/plugin-config-http.png)       | HTTP      | Use `HTTP` to send the CDEvents to an HTTPEndpoint.                                                                                              |
 
-For completed steps, `customData.log` contains up to 64 KiB of UTF-8 text. Longer logs keep the tail
-and start with `[truncated]`. The complete log remains available in Jenkins. The HTTP sink logs the
-response status only. Select Syslog to send the events themselves to the system logger.
+For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
+`[truncated]` marker for longer logs. The plugin reads only the tail of the log. The complete log
+remains available in Jenkins.
+
+Up to four step events per controller can carry logs at the same time, including while the sink
+sends them. Additional events proceed immediately without log text. The plugin also skips log
+text when the storage backend lacks the streaming Jenkins Pipeline `FileLogStorage` implementation,
+when the log exceeds its snapshot size during a read, or when a read fails. This includes older
+`workflow-api` versions that load the full step into memory.
+
+The HTTP sink logs the response status only. Select Syslog to send the events themselves to the
+system logger.
 
 ## Changelog
 

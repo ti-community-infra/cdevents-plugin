@@ -13,6 +13,7 @@ import io.cloudevents.CloudEvent;
 import io.jenkins.plugins.cdevents.sinks.HttpSink;
 import io.jenkins.plugins.cdevents.sinks.KinesisSink;
 import io.jenkins.plugins.cdevents.sinks.SyslogSink;
+import io.jenkins.plugins.cdevents.util.StepLogCapture;
 import org.apache.commons.lang.NotImplementedException;
 import org.jenkinsci.plugins.workflow.cps.nodes.StepStartNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
@@ -112,13 +113,6 @@ public class EventHandler {
     }
 
     public static void captureEvent(FlowNode node) {
-        CloudEvent cdEvent = null;
-
-        EventState eventState = EventState.FINISHED;
-        if (node instanceof StepStartNode) {
-            eventState = EventState.STARTED;
-        }
-
         Queue.Executable exec;
         try {
             exec = node.getExecution().getOwner().getExecutable();
@@ -126,31 +120,18 @@ public class EventHandler {
             throw new RuntimeException(e);
         }
 
-        if (exec instanceof Run) {
-            Run run = (Run<?, ?>) exec;
-            cdEvent = taskRunEvent(eventState, run, node);
-        } else {
+        if (!(exec instanceof Run)) {
             LOGGER.warning("Unable to get Run object from FlowNode " + node);
+            return;
         }
 
-        sendEvent(cdEvent);
-    }
-
-    private static CloudEvent taskRunEvent(EventState eventState, Run run, FlowNode node) {
-        CloudEvent taskRunEvent = null;
-
-        switch (eventState.toString().toLowerCase()) {
-            case "started":
-                taskRunEvent = BuildCDEvent.buildTaskRunStartedModel(run, node);
-                break;
-            case "finished":
-                taskRunEvent = BuildCDEvent.buildTaskRunFinishedModel(run, node);
-                break;
-            default:
-                LOGGER.log(Level.WARNING, "No event action " + eventState + " was found for taskRun");
-                break;
+        Run<?, ?> run = (Run<?, ?>) exec;
+        if (node instanceof StepStartNode) {
+            sendEvent(BuildCDEvent.buildTaskRunStartedModel(run, node));
+        } else {
+            try (StepLogCapture logs = StepLogCapture.tryOpen()) {
+                sendEvent(BuildCDEvent.buildTaskRunFinishedModel(run, node, logs));
+            }
         }
-
-        return taskRunEvent;
     }
 }

@@ -21,6 +21,7 @@ import io.jenkins.plugins.cdevents.models.QueuedJobModel;
 import io.jenkins.plugins.cdevents.models.StageModel;
 import io.jenkins.plugins.cdevents.util.ModelBuilder;
 import io.jenkins.plugins.cdevents.util.OutcomeMapper;
+import io.jenkins.plugins.cdevents.util.StepLogCapture;
 import org.jenkinsci.plugins.workflow.actions.ErrorAction;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
@@ -135,8 +136,14 @@ public class BuildCDEvent {
     }
 
     public static CloudEvent buildTaskRunFinishedModel(Run run, FlowNode node) {
+        try (StepLogCapture logs = StepLogCapture.tryOpen()) {
+            return buildTaskRunFinishedModel(run, node, logs);
+        }
+    }
+
+    static CloudEvent buildTaskRunFinishedModel(Run run, FlowNode node, StepLogCapture logs) {
         String displayName = run.getParent().getFullDisplayName();
-        StageModel taskRunData = ModelBuilder.buildTaskModel(run, node);
+        StageModel taskRunData = ModelBuilder.buildTaskModel(node, logs);
 
         String errors;
         CDEventConstants.Outcome outcome;

@@ -1,0 +1,148 @@
+/**
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package io.jenkins.plugins.cdevents.util;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import hudson.model.FreeStyleBuild;
+import io.cloudevents.CloudEvent;
+import io.jenkins.plugins.cdevents.CDEventsGlobalConfig;
+import io.jenkins.plugins.cdevents.EventHandler;
+import io.jenkins.plugins.cdevents.models.StageModel;
+import io.jenkins.plugins.cdevents.sinks.SyslogSink;
+import org.jenkinsci.plugins.workflow.actions.ArgumentsAction;
+import org.jenkinsci.plugins.workflow.actions.LogAction;
+import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
+import org.jenkinsci.plugins.workflow.flow.FlowExecutionOwner;
+import org.jenkinsci.plugins.workflow.graph.FlowNode;
+import org.jenkinsci.plugins.workflow.log.FileLogStorage;
+import org.jenkinsci.plugins.workflow.log.LogStorage;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
+
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class StepLogCaptureTest {
+    @TempDir
+    Path directory;
+
+    @Test
+    void neverOpensAnUnknownLogBackend() {
+        FlowNode parent = mock(FlowNode.class, RETURNS_DEEP_STUBS);
+        FlowExecutionOwner owner = parent.getExecution().getOwner();
+        LogAction action = mock(LogAction.class);
+        doReturn(action).when(parent).getAction(LogAction.class);
+        LogStorage other = mock(LogStorage.class);
+        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
+             StepLogCapture logs = StepLogCapture.tryOpen()) {
+            lookup.when(() -> LogStorage.of(owner)).thenReturn(other);
+            StageModel stage = new StageModel();
+            logs.capture(parent, stage);
+            assertNull(stage.getLog());
+        }
+        verify(action, never()).getLogText();
+        verify(other, never()).stepLog(any(), anyBoolean());
+    }
+
+    @Test
+    void boundsConcurrentLargeLogsThroughDeliveryAndReleasesSlots() throws Exception {
+        // Use the real workflow-api storage, including its index, with a sparse file.
+        Path file = directory.resolve("log");
+        try (RandomAccessFile log = new RandomAccessFile(file.toFile(), "rw")) {
+            log.seek(60L * 1024 * 1024 - 65536);
+            log.writeBytes("x".repeat(65532) + "END\n");
+        }
+        Files.writeString(directory.resolve("log-index"), "0 7\n");
+        LogStorage storage = spy(FileLogStorage.forFile(file.toFile()));
+        FlowNode parent = mock(FlowNode.class, RETURNS_DEEP_STUBS);
+        when(parent.getId()).thenReturn("7");
+        FlowExecutionOwner owner = parent.getExecution().getOwner();
+        LogAction action = mock(LogAction.class);
+        doReturn(action).when(parent).getAction(LogAction.class);
+        doReturn(null).when(parent).getAction(ArgumentsAction.class);
+        StepEndNode end = completedStep(parent);
+
+        // No delivery can finish until all events, including those without logs,
+        // have reached the sink. This also detects blocking admission.
+        int count = 16;
+        CyclicBarrier atSink = new CyclicBarrier(count);
+        ExecutorService pool = Executors.newFixedThreadPool(count);
+        List<Future<Boolean>> deliveries = new ArrayList<>();
+        boolean streaming = FileLogStorage.class.getResource("FileLogStorage$StreamingStepLog.class") != null;
+        try {
+            for (int i = 0; i < count; i++) {
+                deliveries.add(pool.submit(() -> deliver(end, storage, owner, atSink)));
+            }
+            int withLogs = 0;
+            for (Future<Boolean> result : deliveries) {
+                if (result.get(30, TimeUnit.SECONDS)) {
+                    withLogs++;
+                }
+            }
+            assertEquals(streaming ? 4 : 0, withLogs);
+            verify(storage, times(withLogs)).stepLog(parent, true);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(streaming, deliver(end, storage, owner, new CyclicBarrier(1)));
+        verify(action, never()).getLogText();
+    }
+
+    private StepEndNode completedStep(FlowNode parent) throws Exception {
+        StepEndNode end = mock(StepEndNode.class, RETURNS_DEEP_STUBS);
+        when(end.getDisplayName()).thenReturn("compile");
+        when(end.getUrl()).thenReturn("job/test/1/7/");
+        when(end.getParents()).thenReturn(List.of(parent));
+        when(end.getError()).thenReturn(null);
+        FreeStyleBuild run = mock(FreeStyleBuild.class, RETURNS_DEEP_STUBS);
+        when(run.getParent().getFullDisplayName()).thenReturn("test");
+        when(run.getId()).thenReturn("1");
+        when(run.getUrl()).thenReturn("job/test/1/");
+        when(end.getExecution().getOwner().getExecutable()).thenReturn(run);
+        return end;
+    }
+
+    private boolean deliver(StepEndNode end, LogStorage storage, FlowExecutionOwner owner,
+                            CyclicBarrier atSink) throws Exception {
+        try (MockedStatic<LogStorage> lookup = mockStatic(LogStorage.class);
+             MockedStatic<CDEventsGlobalConfig> config = mockStatic(CDEventsGlobalConfig.class, RETURNS_DEEP_STUBS);
+             MockedConstruction<SyslogSink> sinks = mockConstruction(SyslogSink.class, (sink, context) ->
+                     doAnswer(invocation -> {
+                         atSink.await(20, TimeUnit.SECONDS);
+                         return null;
+                     }).when(sink).sendCloudEvent(any()))) {
+            lookup.when(() -> LogStorage.of(owner)).thenReturn(storage);
+            config.when(() -> CDEventsGlobalConfig.get().getSinkType()).thenReturn("syslog");
+            EventHandler.captureEvent(end);
+            assertFalse(atSink.isBroken());
+            ArgumentCaptor<CloudEvent> sent = ArgumentCaptor.forClass(CloudEvent.class);
+            verify(sinks.constructed().get(0)).sendCloudEvent(sent.capture());
+            JsonNode data = new ObjectMapper().readTree(sent.getValue().getData().toBytes()).path("customData");
+            assertEquals("compile", data.path("stageName").asText());
+            if (!data.hasNonNull("log")) {
+                return false;
+            }
+            String log = data.path("log").asText();
+            assertEquals(65536, log.length());
+            assertTrue(log.startsWith("[truncated]\n"));
+            assertTrue(log.endsWith("END\n"));
+            return true;
+        }
+    }
+}
