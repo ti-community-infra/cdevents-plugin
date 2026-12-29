@@ -227,4 +227,58 @@ class StepLogCaptureTest {
         verifyNoMoreInteractions(logs);
         verifyNoInteractions(parents.get(0));
     }
+
+    @Test
+    void prefersOneLogBearingParentOverEmptyOrArgumentsOnlyParents() {
+        StepEndNode end = mock(StepEndNode.class);
+        FlowNode first = mock(FlowNode.class);
+        FlowNode second = mock(FlowNode.class);
+        FlowNode empty = mock(FlowNode.class);
+        ArgumentsAction firstArgs = mock(ArgumentsAction.class);
+        doReturn(java.util.Map.of("label", "first")).when(firstArgs).getArguments();
+        doReturn(firstArgs).when(first).getAction(ArgumentsAction.class);
+        doReturn(mock(LogAction.class)).when(first).getAction(LogAction.class);
+        doReturn(mock(ArgumentsAction.class)).when(second).getAction(ArgumentsAction.class);
+        when(end.getParents()).thenReturn(List.of(first, second, empty));
+        StepLogCapture logs = mock(StepLogCapture.class);
+        StageModel stage = ModelBuilder.buildTaskModel(end, logs);
+        assertEquals(java.util.Map.of("label", "first"), stage.getArguments());
+        verify(logs).capture(first, stage);
+        verifyNoMoreInteractions(logs);
+    }
+
+    @Test
+    void boundsParentSearchEvenWhenNoBranchHasOutput() {
+        StepEndNode end = mock(StepEndNode.class);
+        FlowNode outside = mock(FlowNode.class);
+        FlowNode empty = mock(FlowNode.class);
+        List<FlowNode> parents = new ArrayList<>();
+        parents.add(outside);
+        parents.addAll(java.util.Collections.nCopies(8, empty));
+        when(end.getParents()).thenReturn(parents);
+        StepLogCapture logs = mock(StepLogCapture.class);
+        ModelBuilder.buildTaskModel(end, logs);
+        verifyNoInteractions(outside, logs);
+    }
+
+    @Test
+    void stopsAtTheEighthParentWithoutTraversingTheFullList() {
+        StepEndNode end = mock(StepEndNode.class);
+        FlowNode parent = mock(FlowNode.class);
+        doReturn(mock(LogAction.class)).when(parent).getAction(LogAction.class);
+        when(end.getParents()).thenReturn(new java.util.AbstractList<FlowNode>() {
+            @Override public int size() {
+                return 100_000;
+            }
+
+            @Override public FlowNode get(int index) {
+                assertTrue(index >= size() - 8, "read outside parent search limit");
+                return index == size() - 8 ? parent : null;
+            }
+        });
+        StepLogCapture logs = mock(StepLogCapture.class);
+        StageModel stage = ModelBuilder.buildTaskModel(end, logs);
+        verify(logs).capture(parent, stage);
+        verifyNoMoreInteractions(logs);
+    }
 }

@@ -10,14 +10,22 @@ import io.jenkins.plugins.cdevents.CDEventsGlobalConfig;
 import io.jenkins.plugins.cdevents.CDEventsSink;
 import io.jenkins.plugins.cdevents.util.BoundedJson;
 import jenkins.model.Jenkins;
+import org.apache.http.HttpClientConnection;
+import org.apache.http.HttpException;
 import org.apache.http.HttpHost;
+import org.apache.http.HttpRequest;
+import org.apache.http.HttpResponse;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.config.ConnectionConfig;
+import org.apache.http.config.MessageConstraints;
 import org.apache.http.config.SocketConfig;
 import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
+import org.apache.http.protocol.HttpContext;
+import org.apache.http.protocol.HttpRequestExecutor;
 
 import hudson.ProxyConfiguration;
 
@@ -40,6 +48,12 @@ public class HttpSink extends CDEventsSink {
 
     private static final Logger LOGGER = Logger.getLogger("HttpSink");
     private static final String STRUCTURED_CONTENT_TYPE = "application/cloudevents+json";
+    private static final ConnectionConfig CONNECTION = ConnectionConfig.custom()
+            .setMessageConstraints(MessageConstraints.custom()
+                    .setMaxLineLength(8192)
+                    .setMaxHeaderCount(64)
+                    .build())
+            .build();
     static final RequestConfig TIMEOUTS = RequestConfig.custom()
             .setConnectionRequestTimeout(3_000)
             .setConnectTimeout(3_000)
@@ -124,9 +138,29 @@ public class HttpSink extends CDEventsSink {
         }
     }
 
+    // MainClientExec buffers the complete entity on tunnel refusal before
+    // client.execute returns. Keep the status and authentication challenge,
+    // but discard the unread entity and forbid reuse of that connection.
+    private static final class StatusOnlyExecutor extends HttpRequestExecutor {
+        @Override
+        protected HttpResponse doReceiveResponse(HttpRequest request, HttpClientConnection connection,
+                                                 HttpContext context) throws HttpException, IOException {
+            HttpResponse response = super.doReceiveResponse(request, connection, context);
+            if ("CONNECT".equalsIgnoreCase(request.getRequestLine().getMethod())
+                    && response.getStatusLine().getStatusCode() >= 300) {
+                response.setEntity(null);
+                response.removeHeaders("Proxy-Connection");
+                response.setHeader("Connection", "close");
+            }
+            return response;
+        }
+    }
+
     private static int execute(HttpPost httpPost, HttpHost httpProxy) throws IOException {
         try (CloseableHttpClient client = HttpClientBuilder.create()
                 .useSystemProperties()
+                .setRequestExecutor(new StatusOnlyExecutor())
+                .setDefaultConnectionConfig(CONNECTION)
                 .setDefaultRequestConfig(TIMEOUTS)
                 .setDefaultSocketConfig(SocketConfig.custom().setSoTimeout(TIMEOUTS.getSocketTimeout()).build())
                 .setProxy(httpProxy)

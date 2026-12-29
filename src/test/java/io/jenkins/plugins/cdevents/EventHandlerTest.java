@@ -8,6 +8,7 @@ package io.jenkins.plugins.cdevents;
 import hudson.model.Queue;
 import io.cloudevents.CloudEvent;
 import io.jenkins.plugins.cdevents.sinks.HttpSink;
+import io.jenkins.plugins.cdevents.sinks.KinesisSink;
 import io.jenkins.plugins.cdevents.sinks.SyslogSink;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -61,6 +62,24 @@ class EventHandlerTest {
             IllegalStateException failure = assertThrows(IllegalStateException.class,
                     () -> EventHandler.captureEvent(EventState.QUEUED, item, "enterWaiting"));
             assertSame(timeout, failure.getCause());
+        }
+    }
+
+    @Test
+    void missingOptionalSdkIsReportedAsDeliveryFailure() throws Exception {
+        CloudEvent event = mock(CloudEvent.class);
+        Queue.WaitingItem item = mock(Queue.WaitingItem.class);
+        NoClassDefFoundError missing = new NoClassDefFoundError("AmazonKinesis");
+        try (MockedStatic<BuildCDEvent> builder = mockStatic(BuildCDEvent.class);
+             MockedStatic<CDEventsGlobalConfig> config = mockStatic(CDEventsGlobalConfig.class, Answers.RETURNS_DEEP_STUBS);
+             MockedConstruction<KinesisSink> sinks = mockConstruction(KinesisSink.class, (sink, context) ->
+                     doThrow(missing).when(sink).sendCloudEvent(event))) {
+            builder.when(() -> BuildCDEvent.buildPipelineRunQueuedModel(item)).thenReturn(event);
+            config.when(() -> CDEventsGlobalConfig.get().getSinkType()).thenReturn("kinesis");
+
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> EventHandler.captureEvent(EventState.QUEUED, item, "enterWaiting"));
+            assertSame(missing, failure.getCause());
         }
     }
 }

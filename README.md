@@ -131,7 +131,9 @@ Other causes emit only their class name. Pipeline start events omit the final st
 use zero duration even when delivered after completion. Pipeline finish events use the
 current result for failure details and never look up earlier builds.
 
-The plugin reads non-sensitive string and boolean build parameters directly. It skips other
+The plugin checks the parameter count before asking Jenkins to filter the list. It omits
+all parameters above 1,024 entries. For smaller lists it reads only the non-sensitive
+string and boolean values returned by Jenkins after filtering. It skips other
 parameter types, leaves variable references literal, and never builds the full environment.
 SCM fields come from the retained `GIT_URL`, `GIT_BRANCH` and `GIT_COMMIT` parameters when present.
 
@@ -139,8 +141,10 @@ Step arguments preserve simple scalar and container values. Byte arrays use Base
 and character arrays use JSON strings. Unsupported objects become `[omitted]`, and oversized
 or deeply nested argument maps become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
 
-When several branches join, the plugin takes arguments and log text from the last parent
-in Jenkins graph order. It reads at most one step snapshot per event.
+When branches join, the plugin checks up to eight parents in reverse graph order. It uses
+the first parent with a log action, or the first with arguments if none has a log action.
+Arguments and log text always come from the same parent. Each event reads at most one snapshot.
+A finished step with no error action reports success.
 
 For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
 `[truncated]` marker for longer logs. The reader examines up to 64 KiB before the cut to find
@@ -160,13 +164,18 @@ when the log exceeds its snapshot size during a read, or when a read fails. This
 Pipeline starts running or resumes. After completion, delayed events omit log text so they
 cannot reopen the closed build's log storage.
 
-The HTTP sink logs the response status only. Each request allows 3 seconds to acquire a connection,
+The HTTP sink logs the response status only. It sets HTTP parser limits of 8 KiB per line
+and 64 headers. If a proxy refuses an HTTPS tunnel, it discards the error body and closes
+the connection before the client can buffer the body. Each request allows 3 seconds to acquire a connection,
 3 seconds to connect and 10 seconds of socket read inactivity. A 15-second total deadline
 limits the delivery worker's wait, including DNS and response headers that keep arriving.
 The plugin cancels the request and aborts the connection on timeout. A separate HTTP pool
 limits network work to four threads and four waiting requests carrying encoded payloads.
 If all slots are occupied, the sink fails fast. A blocking DNS lookup may continue in
 that pool after cancellation. Select Syslog to send events to the system logger.
+
+When using a custom Kinesis endpoint, the region is used for signing. A missing optional
+AWS SDK fails the delivery and leaves the worker available for the next event.
 
 ### Asynchronous delivery
 

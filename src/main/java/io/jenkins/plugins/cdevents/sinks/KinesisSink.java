@@ -33,7 +33,7 @@ public class KinesisSink extends CDEventsSink {
     public KinesisSink() {
         if (Jenkins.get().getPlugin("aws-java-sdk") == null
                 && Jenkins.get().getPlugin("aws-java-sdk-kinesis") == null) {
-            throw new NoClassDefFoundError(
+            throw new IllegalStateException(
                     "Jenkins plugin aws-java-sdk or aws-java-sdk-kinesis must be installed to use Kinesis sink");
         }
 
@@ -58,13 +58,12 @@ public class KinesisSink extends CDEventsSink {
             String roleSessionName = "cdevents-plugin";
 
             AmazonKinesisClientBuilder kinesisBuilder = AmazonKinesisClientBuilder.standard();
-            if (region != null && !region.isBlank()) {
-                kinesisBuilder.withRegion(region);
-            }
             if (endpoint != null && !endpoint.isBlank()) {
                 AwsClientBuilder.EndpointConfiguration endpointConfiguration = new AwsClientBuilder.EndpointConfiguration(
                         endpoint, region);
                 kinesisBuilder.withEndpointConfiguration(endpointConfiguration);
+            } else if (region != null && !region.isBlank()) {
+                kinesisBuilder.withRegion(region);
             }
             if (iamRole != null && !iamRole.isBlank()) {
                 STSAssumeRoleSessionCredentialsProvider credentialsProvider = new STSAssumeRoleSessionCredentialsProvider.Builder(

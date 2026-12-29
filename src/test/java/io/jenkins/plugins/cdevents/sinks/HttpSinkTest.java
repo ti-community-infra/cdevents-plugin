@@ -186,6 +186,68 @@ class HttpSinkTest {
         }
     }
 
+    @Test
+    void rejectsLongOrNumerousResponseHeaders() throws Exception {
+        for (String headers : new String[]{"X-Long: " + "x".repeat(9000) + "\r\n", "X: y\r\n".repeat(100)}) {
+            IOException failure = responseFailure(false, "HTTP/1.1 200 OK\r\n" + headers + "\r\n");
+            assertTrue(failure instanceof org.apache.http.MessageConstraintException, failure.toString());
+        }
+    }
+
+    @Test
+    void rejectsProxyRefusalWithoutReadingItsBody() throws Exception {
+        // The peer closes without providing the advertised body. A buffering
+        // client would fail with a truncated entity instead of reporting 403.
+        IOException failure = responseFailure(true, "HTTP/1.1 403 Forbidden\r\nContent-Length: 1048576\r\n\r\n");
+        assertTrue(failure.getMessage().contains("HTTP 403"), failure.toString());
+    }
+
+    private static IOException responseFailure(boolean tunnel, String response) throws Exception {
+        try (ServerSocket server = new ServerSocket();
+             MockedStatic<Jenkins> jenkins = mockStatic(Jenkins.class);
+             MockedStatic<CDEventsGlobalConfig> settings = mockStatic(CDEventsGlobalConfig.class)) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            server.setSoTimeout(8000);
+            Jenkins controller = mock(Jenkins.class);
+            CDEventsGlobalConfig config = mock(CDEventsGlobalConfig.class);
+            jenkins.when(Jenkins::get).thenReturn(controller);
+            settings.when(CDEventsGlobalConfig::get).thenReturn(config);
+            if (tunnel) {
+                controller.proxy = new hudson.ProxyConfiguration("127.0.0.1", server.getLocalPort());
+            }
+            when(config.getHttpSinkUrl()).thenReturn(tunnel ? "https://localhost/"
+                    : "http://127.0.0.1:" + server.getLocalPort() + "/");
+            FutureTask<String> peer = new FutureTask<>(() -> {
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(5000);
+                    var reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                            socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String method = reader.readLine().split(" ")[0];
+                    int length = 0;
+                    for (String line; !(line = reader.readLine()).isEmpty();) {
+                        if (line.startsWith("Content-Length: ")) {
+                            length = Integer.parseInt(line.substring(16));
+                        }
+                    }
+                    for (int i = 0; i < length; i++) {
+                        if (reader.read() == -1) {
+                            throw new IOException("Incomplete test request");
+                        }
+                    }
+                    socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+                    return method;
+                }
+            });
+            Thread thread = new Thread(peer, "http-response-test");
+            thread.setDaemon(true);
+            thread.start();
+            CloudEvent event = pipelineRunFinishedEvent();
+            IOException failure = assertThrows(IOException.class, () -> new HttpSink().sendCloudEvent(event));
+            assertEquals(tunnel ? "CONNECT" : "POST", peer.get(5, TimeUnit.SECONDS));
+            return failure;
+        }
+    }
+
     private static CloudEvent pipelineRunFinishedEvent() {
         PipelineRunFinishedCDEvent event = new PipelineRunFinishedCDEvent();
         event.setSource(URI.create("http://localhost:8080/jenkins/job/PipelineTest/1/"));

@@ -212,4 +212,28 @@ class FutureRunnerTest {
             release.countDown();
         }
     }
+
+    @Test
+    void missingKinesisDependencyDoesNotReplaceTheWorker() throws Exception {
+        try (DeliveryQueue queue = new DeliveryQueue("optional", 1, 4)) {
+            var controller = mock(jenkins.model.Jenkins.class);
+            var source = new WeakReference<>(controller);
+            AtomicReference<Thread> worker = new AtomicReference<>();
+            for (int i = 0; i < 3; i++) {
+                Throwable failure = failure(queue.submit(source, instance -> {
+                    worker.compareAndSet(null, Thread.currentThread());
+                    assertSame(worker.get(), Thread.currentThread());
+                    try (var jenkinsMock = mockStatic(jenkins.model.Jenkins.class)) {
+                        jenkinsMock.when(jenkins.model.Jenkins::get).thenReturn(instance);
+                        new io.jenkins.plugins.cdevents.sinks.KinesisSink();
+                    }
+                }));
+                assertInstanceOf(IllegalStateException.class, failure);
+            }
+            queue.submit(source, instance -> assertSame(worker.get(), Thread.currentThread()))
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(3L, queue.statistics().get("failed"));
+            java.lang.ref.Reference.reachabilityFence(controller);
+        }
+    }
 }

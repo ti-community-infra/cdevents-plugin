@@ -27,6 +27,7 @@ public final class EventLimits {
     private static final String TRUNCATED = "[truncated]";
     private static final int FIELD_BYTES = 4096;
     private static final int MAX_CAUSES = 8;
+    private static final int MAX_PARAMETERS = 1024;
     private static final int PARAMETERS_BYTES = 32 * 1024;
     private static final int ARGUMENTS_BYTES = 16 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -113,6 +114,11 @@ public final class EventLimits {
     }
 
     static Map<String, String> parameters(ParametersAction action) throws IOException {
+        // Jenkins may filter the entire list into a new ArrayList before returning.
+        // Only check the size here. Never export values from the unfiltered view.
+        if (action.getAllParameters().size() > MAX_PARAMETERS) {
+            return Map.of();
+        }
         EnvVars result = new EnvVars();
         int remaining = PARAMETERS_BYTES - 2; // braces
         for (ParameterValue parameter : action.getParameters()) {

@@ -125,4 +125,22 @@ class EventLimitsTest {
         when(item.getAction(CauseAction.class)).thenReturn(action);
         assertEquals(List.of("Started by user alice", custom.getClass().getName()), EventLimits.causes(item));
     }
+
+    @Test
+    void skipsOversizedParameterListsBeforeJenkinsBuildsTheFilteredCopy() throws IOException {
+        ParametersAction action = mock(ParametersAction.class);
+        when(action.getAllParameters()).thenReturn(java.util.Collections.nCopies(1025,
+                new StringParameterValue("P", "value")));
+        assertTrue(EventLimits.parameters(action).isEmpty());
+        verify(action, never()).getParameters();
+    }
+
+    @Test
+    void usesOnlyFilteredParametersAtTheCountLimit() throws IOException {
+        ParametersAction action = mock(ParametersAction.class);
+        when(action.getAllParameters()).thenReturn(java.util.Collections.nCopies(1024,
+                new StringParameterValue("UNDEFINED", "skip")));
+        when(action.getParameters()).thenReturn(List.of(new StringParameterValue("DEFINED", "keep")));
+        assertEquals(Map.of("DEFINED", "keep"), EventLimits.parameters(action));
+    }
 }

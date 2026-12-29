@@ -48,6 +48,12 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- SDK 0.1.2 selects 1.0.80, which rebuilds meta-schema maps during type checks. -->
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>1.0.88</version>
+            </dependency>
             <dependency>
                 <groupId>io.jenkins.tools.bom</groupId>
                 <artifactId>bom-2.401.x</artifactId>

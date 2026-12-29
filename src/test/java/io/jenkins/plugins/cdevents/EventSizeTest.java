@@ -101,6 +101,7 @@ class EventSizeTest {
             JsonNode wire = mapper.readTree(encoded);
             assertEquals("0.3", wire.path("specversion").asText());
             assertEquals("1", wire.at("/data/subject/id").asText());
+            assertEquals("ERROR", wire.at("/data/subject/content/outcome").asText());
             assertEquals("step failed", wire.at("/data/subject/content/errors").asText());
             assertEquals("compile", wire.at("/data/customData/stageName").asText());
             assertEquals("[truncated]", wire.at("/data/customData/log").asText());
@@ -184,5 +185,56 @@ class EventSizeTest {
             assertEquals("FAILURE", data.at("/subject/content/errors").asText());
             verify(run, never()).getPreviousBuild();
         }
+    }
+
+    @Test
+    void finishedStepWithoutErrorIsSuccessful() throws Exception {
+        StepEndNode end = mock(StepEndNode.class);
+        when(end.getDisplayName()).thenReturn("compile");
+        when(end.getUrl()).thenReturn("job/test/1/7/");
+        CloudEvent event = BuildCDEvent.buildTaskRunFinishedModel(build(), end);
+        JsonNode content = mapper.readTree(event.getData().toBytes()).at("/subject/content");
+        assertEquals("SUCCESS", content.path("outcome").asText());
+        assertTrue(content.path("errors").asText("").isEmpty());
+    }
+
+    @Test
+    void sdkStillRejectsMissingRequiredTaskFields() {
+        var task = new dev.cdevents.events.TaskRunFinishedCDEvent();
+        task.setSource(java.net.URI.create("job/test/1/"));
+        task.setSubjectId("1");
+        assertFalse(dev.cdevents.CDEvents.validateCDEvent(task));
+    }
+
+    @Test
+    void schemaValidationDoesNotRebuildMetaSchemasOnEveryTypeCheck() {
+        var platform = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(platform instanceof com.sun.management.ThreadMXBean);
+        var allocations = (com.sun.management.ThreadMXBean) platform;
+        org.junit.jupiter.api.Assumptions.assumeTrue(allocations.isThreadAllocatedMemorySupported()
+                && allocations.isThreadAllocatedMemoryEnabled());
+        var event = new dev.cdevents.events.TaskRunFinishedCDEvent();
+        var source = java.net.URI.create("job/test/1/");
+        event.setSource(source);
+        event.setSubjectId("1");
+        event.setSubjectTaskName("compile");
+        event.setSubjectPipelineRunId("1");
+        event.setSubjectPipelineRunSource(source);
+        event.setSubjectOutcome(dev.cdevents.constants.CDEventConstants.Outcome.SUCCESS);
+        event.setSubjectErrors("");
+        event.setCustomDataContentType("application/json");
+        event.setCustomData(new StageModel());
+        // Warm class initialization and measure cumulative allocation, not elapsed
+        // time or live heap. Allow ample headroom for coverage instrumentation.
+        for (int i = 0; i < 20; i++) {
+            assertTrue(dev.cdevents.CDEvents.validateCDEvent(event));
+        }
+        long id = Thread.currentThread().getId();
+        long before = allocations.getThreadAllocatedBytes(id);
+        for (int i = 0; i < 20; i++) {
+            assertTrue(dev.cdevents.CDEvents.validateCDEvent(event));
+        }
+        long average = (allocations.getThreadAllocatedBytes(id) - before) / 20;
+        assertTrue(average < 512 * 1024, "bytes allocated per validation: " + average);
     }
 }

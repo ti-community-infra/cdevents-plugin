@@ -146,16 +146,9 @@ public class BuildCDEvent {
         String displayName = EventLimits.field(run.getParent().getFullDisplayName());
         StageModel taskRunData = ModelBuilder.buildTaskModel(node, logs);
 
-        String errors;
-        CDEventConstants.Outcome outcome;
         ErrorAction nodeError = node.getError();
-        if (nodeError != null) {
-            outcome = OutcomeMapper.mapResultToOutcome(nodeError);
-            errors = outcome == CDEventConstants.Outcome.SUCCESS ? "" : nodeError.getDisplayName();
-        } else {
-            outcome = CDEventConstants.Outcome.ERROR;
-            errors = "Unable to get Display Name of the Node Error.";
-        }
+        CDEventConstants.Outcome outcome = OutcomeMapper.mapResultToOutcome(nodeError);
+        String errors = nodeError == null ? "" : nodeError.getDisplayName();
 
         LOGGER.info("Building TaskRunFinished model for " + displayName);
 

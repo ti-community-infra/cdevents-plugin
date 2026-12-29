@@ -9,6 +9,7 @@ import hudson.model.*;
 import io.jenkins.plugins.cdevents.models.*;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.workflow.actions.ArgumentsAction;
+import org.jenkinsci.plugins.workflow.actions.LogAction;
 import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 public class ModelBuilder {
+    private static final int MAX_PARENT_LOOKUPS = 8;
 
     public static JobModel buildJobModel(Job parent, Run run, TaskListener listener) throws IOException, InterruptedException {
         return buildJobModel(parent, run, run.getResult(), run.getDuration());
@@ -117,11 +119,8 @@ public class ModelBuilder {
     public static StageModel buildTaskModel(FlowNode node, StepLogCapture logs) {
         StageModel stageModel = taskMetadata(node);
         if (node instanceof StepEndNode) {
-            List<FlowNode> parents = node.getParents();
-            if (!parents.isEmpty()) {
-                // A stage has one arguments/log pair. Select the last parent once
-                // instead of re-scanning the build index for every parallel branch.
-                FlowNode parent = parents.get(parents.size() - 1);
+            FlowNode parent = selectParent(node.getParents());
+            if (parent != null) {
                 ArgumentsAction argumentsAction = parent.getAction(ArgumentsAction.class);
                 if (argumentsAction != null) {
                     stageModel.setArguments(EventLimits.arguments(argumentsAction.getArguments()));
@@ -131,5 +130,29 @@ public class ModelBuilder {
         }
 
         return stageModel;
+    }
+
+    // Keep the arguments and log together. A join may end with empty branches.
+    // Inspect only a bounded suffix and open at most one log snapshot.
+    private static FlowNode selectParent(List<FlowNode> parents) {
+        int count = parents.size();
+        if (count == 1) {
+            return parents.get(0);
+        }
+        FlowNode fallback = null;
+        int start = Math.max(0, count - MAX_PARENT_LOOKUPS);
+        for (int i = count - 1; i >= start; i--) {
+            FlowNode parent = parents.get(i);
+            if (parent == null) {
+                continue;
+            }
+            if (parent.getAction(LogAction.class) != null) {
+                return parent;
+            }
+            if (fallback == null && parent.getAction(ArgumentsAction.class) != null) {
+                fallback = parent;
+            }
+        }
+        return fallback;
     }
 }

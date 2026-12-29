@@ -92,8 +92,13 @@ public class EventHandler {
         try {
             switch (sinkType) {
                 case "kinesis":
-                    sink = new KinesisSink();
-                    break;
+                    try {
+                        new KinesisSink().sendCloudEvent(cloudEvent);
+                        return;
+                    } catch (NoClassDefFoundError missingSdk) {
+                        // The optional SDK may fail to link before the constructor can check it.
+                        throw new IllegalStateException("Kinesis SDK unavailable", missingSdk);
+                    }
                 case "http":
                     sink = new HttpSink();
                     break;

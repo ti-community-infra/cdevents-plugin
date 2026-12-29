@@ -124,7 +124,7 @@ class KinesisSinkTest {
             reset(mockJenkins);
             when(mockJenkins.getPlugin(anyString())).thenReturn(null);
 
-            assertThrows(NoClassDefFoundError.class, () -> new KinesisSink());
+            assertThrows(IllegalStateException.class, () -> new KinesisSink());
         }
     }
 
@@ -151,6 +151,26 @@ class KinesisSinkTest {
             when(mockGlobalConfig.getKinesisStreamName()).thenReturn("");
 
             assertThrows(NullPointerException.class, () -> new KinesisSink());
+        }
+    }
+
+    @Test
+    void usesRegionOnlyForSigningWhenAnEndpointIsConfigured() {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            when(mockGlobalConfig.getKinesisRegion()).thenReturn("us-east-1");
+            when(mockGlobalConfig.getKinesisEndpoint()).thenReturn("https://example.org");
+            new KinesisSink();
+            verify(mockClientBuilder, never()).withRegion(anyString());
+            verify(mockClientBuilder).withEndpointConfiguration(argThat(endpoint ->
+                    "us-east-1".equals(endpoint.getSigningRegion())
+                            && "https://example.org".equals(endpoint.getServiceEndpoint())));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
         }
     }
 }
