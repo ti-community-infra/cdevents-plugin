@@ -4,6 +4,8 @@
 package io.jenkins.plugins.cdevents.listeners;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -56,6 +58,24 @@ final class DeliveryQueue implements AutoCloseable {
     // Only promote the weak reference on a worker. The delivery callback must
     // take its source as an argument and never capture it in a closure.
     <T> CompletableFuture<Void> submit(WeakReference<T> source, Delivery<T> delivery) {
+        if (executor.getQueue().remainingCapacity() == 0 && !executor.isShutdown()) {
+            // Avoid copying the whole backlog on every rejected submission.
+            // Complete futures outside the queue lock and only if removal wins
+            // the race with dequeue or shutdown.
+            long now = nanoTime.getAsLong();
+            List<Task<?>> stale = new ArrayList<>();
+            executor.getQueue().forEach(pending -> {
+                Task<?> candidate = (Task<?>) pending;
+                if (candidate.isStale(now)) {
+                    stale.add(candidate);
+                }
+            });
+            for (Task<?> candidate : stale) {
+                if (executor.remove(candidate)) {
+                    candidate.discard(now);
+                }
+            }
+        }
         Task<T> task = new Task<>(source, delivery);
         executor.execute(task);
         return task.result;
@@ -90,6 +110,21 @@ final class DeliveryQueue implements AutoCloseable {
         Task(WeakReference<T> source, Delivery<T> delivery) {
             this.source = source;
             this.delivery = delivery;
+        }
+
+        boolean isStale(long now) {
+            return result.isCancelled() || now - submitted >= MAX_WAIT_NANOS || source.get() == null;
+        }
+
+        void discard(long now) {
+            if (result.isCancelled()) {
+                return;
+            }
+            if (now - submitted >= MAX_WAIT_NANOS) {
+                drop(expired, "expired");
+            } else {
+                drop(collected, "source collected");
+            }
         }
 
         void reject() {

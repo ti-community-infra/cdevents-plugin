@@ -20,11 +20,14 @@ import org.mockito.MockedStatic;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -131,6 +135,54 @@ class HttpSinkTest {
         } finally {
             release.countDown();
             server.stop(0);
+        }
+    }
+
+    @Test
+    void boundsTotalTimeEvenWhenResponseHeadersKeepArriving() throws Exception {
+        try (ServerSocket server = new ServerSocket();
+             MockedStatic<Jenkins> jenkins = mockStatic(Jenkins.class);
+             MockedStatic<CDEventsGlobalConfig> settings = mockStatic(CDEventsGlobalConfig.class)) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            server.setSoTimeout(8000);
+            Jenkins controller = mock(Jenkins.class);
+            CDEventsGlobalConfig config = mock(CDEventsGlobalConfig.class);
+            jenkins.when(Jenkins::get).thenReturn(controller);
+            settings.when(CDEventsGlobalConfig::get).thenReturn(config);
+            when(config.getHttpSinkUrl()).thenReturn("http://127.0.0.1:" + server.getLocalPort() + "/");
+            CloudEvent event = pipelineRunFinishedEvent();
+            FutureTask<Integer> peer = new FutureTask<>(() -> {
+                int sent = 0;
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(5000);
+                    socket.getInputStream().read();
+                    var output = socket.getOutputStream();
+                    output.write("HTTP/1.1 200 OK\r\nX-Slow: ".getBytes(StandardCharsets.US_ASCII));
+                    try {
+                        for (; sent < 50; sent++) {
+                            output.write('a');
+                            output.flush();
+                            Thread.sleep(100);
+                        }
+                    } catch (IOException aborted) {
+                        // The deadline must close the connection even during header parsing.
+                        return sent;
+                    }
+                    throw new AssertionError("HTTP connection still open after five seconds");
+                }
+            });
+            Thread thread = new Thread(peer, "slow-response-test");
+            thread.setDaemon(true);
+            thread.start();
+            try {
+                HttpSink sink = new HttpSink(1500);
+                SocketTimeoutException timeout = assertThrows(SocketTimeoutException.class,
+                        () -> sink.sendCloudEvent(event));
+                assertTrue(timeout.getMessage().contains("total request deadline"));
+                assertTrue(peer.get(4, TimeUnit.SECONDS) > 1);
+            } finally {
+                peer.cancel(true);
+            }
         }
     }
 

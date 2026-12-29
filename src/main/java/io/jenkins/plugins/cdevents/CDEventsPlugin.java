@@ -5,10 +5,12 @@ package io.jenkins.plugins.cdevents;
 
 import hudson.Plugin;
 import io.jenkins.plugins.cdevents.listeners.FutureRunner;
+import io.jenkins.plugins.cdevents.sinks.HttpSink;
 
 public final class CDEventsPlugin extends Plugin {
     @Override
     public void stop() {
         FutureRunner.shutdown();
+        HttpSink.shutdown();
     }
 }

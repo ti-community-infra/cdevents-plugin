@@ -207,4 +207,24 @@ class StepLogCaptureTest {
             listener.onCompleted(execution);
         }
     }
+
+    @Test
+    void readsOnlyOneParentAndKeepsItsOwnArgumentsAtFanIn() {
+        StepEndNode end = mock(StepEndNode.class);
+        List<FlowNode> parents = new ArrayList<>();
+        for (int i = 0; i < 128; i++) {
+            parents.add(mock(FlowNode.class));
+        }
+        FlowNode last = parents.get(127);
+        ArgumentsAction arguments = mock(ArgumentsAction.class);
+        doReturn(arguments).when(last).getAction(ArgumentsAction.class);
+        doReturn(java.util.Map.of("label", "last")).when(arguments).getArguments();
+        when(end.getParents()).thenReturn(parents);
+        StepLogCapture logs = mock(StepLogCapture.class);
+        StageModel stage = ModelBuilder.buildTaskModel(end, logs);
+        assertEquals("last", stage.getArguments().get("label"));
+        verify(logs).capture(last, stage);
+        verifyNoMoreInteractions(logs);
+        verifyNoInteractions(parents.get(0));
+    }
 }

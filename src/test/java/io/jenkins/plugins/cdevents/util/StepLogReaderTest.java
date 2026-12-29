@@ -58,11 +58,11 @@ class StepLogReaderTest {
     void seeksPastThePrefixOfALargeLog() throws IOException {
         AnnotatedLargeText<?> log = mock(AnnotatedLargeText.class);
         long size = 64L * 1024 * 1024;
-        long offset = size - 65536 + "[truncated]\n".length() - 8192;
+        long offset = size - 65536 + "[truncated]\n".length() - 65536;
         when(log.length()).thenReturn(size);
         doAnswer(invocation -> {
             OutputStream output = invocation.getArgument(1);
-            output.write(new byte[8192]);
+            output.write(new byte[65536]);
             output.write("last error".getBytes(UTF_8));
             return size;
         }).when(log).writeRawLogTo(eq(offset), any(OutputStream.class));
@@ -124,7 +124,7 @@ class StepLogReaderTest {
     }
 
     @Test
-    void handlesNotesLargerThanTheLookbehind() throws Exception {
+    void handlesNotesThatStartMoreThanEightKiBBeforeTheCut() throws Exception {
         byte[] random = new byte[12000];
         new Random(23).nextBytes(random);
         String url = "https://example.org/" + Base64.getUrlEncoder().encodeToString(random);
@@ -141,5 +141,13 @@ class StepLogReaderTest {
     void doesNotTreatAnOrdinaryAnsiResetAsAConsoleNote() throws Exception {
         String tail = "red\u001b[0m" + "x".repeat(65536 - "[truncated]\nred\u001b[0m".length());
         assertEquals("[truncated]\n" + tail, capture("prefix with spaces\n" + tail));
+    }
+
+    @Test
+    void preservesLongColoredOutputEvenWhenItsTextLooksLikeBase64() throws Exception {
+        String tail = "x".repeat(65536 - "[truncated]\n\u001b[0mvisible\n".length()) + "\u001b[0mvisible\n";
+        String output = capture("\u001b[31m" + "x".repeat(10000) + tail);
+        assertEquals(65536, output.length());
+        assertEquals("[truncated]\n" + tail, output);
     }
 }

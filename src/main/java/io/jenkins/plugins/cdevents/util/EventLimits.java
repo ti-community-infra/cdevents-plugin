@@ -8,19 +8,25 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import hudson.EnvVars;
 import hudson.model.BooleanParameterValue;
+import hudson.model.Cause;
+import hudson.model.CauseAction;
 import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
+import hudson.model.Queue;
 import hudson.model.StringParameterValue;
 
 import java.io.IOException;
 import java.lang.reflect.Array;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /** Sanitize optional Jenkins data before SDK validation can traverse it. */
 public final class EventLimits {
     private static final String TRUNCATED = "[truncated]";
     private static final int FIELD_BYTES = 4096;
+    private static final int MAX_CAUSES = 8;
     private static final int PARAMETERS_BYTES = 32 * 1024;
     private static final int ARGUMENTS_BYTES = 16 * 1024;
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -63,6 +69,47 @@ public final class EventLimits {
             return URI.create("jenkins/");
         }
         return URI.create(url);
+    }
+
+    static List<String> causes(Queue.WaitingItem item) {
+        // Queue.Item.getCauses() first expands every count into a list.
+        CauseAction action = item.getAction(CauseAction.class);
+        if (action == null) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(MAX_CAUSES);
+        for (Map.Entry<Cause, Integer> entry : action.getCauseCounts().entrySet()) {
+            int copies = Math.min(entry.getValue(), MAX_CAUSES - result.size());
+            String description = describeCause(entry.getKey());
+            for (int i = 0; i < copies; i++) {
+                result.add(description);
+            }
+            if (result.size() == MAX_CAUSES) {
+                break;
+            }
+        }
+        return result;
+    }
+
+    // Limit inputs before formatting. A plugin's getShortDescription() may
+    // construct an arbitrarily large string or traverse other builds.
+    private static String describeCause(Cause cause) {
+        if (cause.getClass() == Cause.RemoteCause.class) {
+            Cause.RemoteCause remote = (Cause.RemoteCause) cause;
+            String note = field(remote.getNote());
+            return field("Started by remote host " + field(remote.getAddr())
+                    + (note == null ? "" : " with note: " + note));
+        }
+        if (cause.getClass() == Cause.UserIdCause.class) {
+            String id = ((Cause.UserIdCause) cause).getUserId();
+            return field("Started by user " + (id == null ? "anonymous" : field(id)));
+        }
+        if (cause.getClass() == Cause.UpstreamCause.class) {
+            Cause.UpstreamCause upstream = (Cause.UpstreamCause) cause;
+            return field("Started by upstream project " + field(upstream.getUpstreamProject())
+                    + " build " + upstream.getUpstreamBuild());
+        }
+        return field(cause.getClass().getName());
     }
 
     static Map<String, String> parameters(ParametersAction action) throws IOException {

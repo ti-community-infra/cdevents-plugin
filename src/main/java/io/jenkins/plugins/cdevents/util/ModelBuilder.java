@@ -13,12 +13,21 @@ import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 
 public class ModelBuilder {
 
     public static JobModel buildJobModel(Job parent, Run run, TaskListener listener) throws IOException, InterruptedException {
+        return buildJobModel(parent, run, run.getResult(), run.getDuration());
+    }
 
+    public static JobModel buildStartedJobModel(Job parent, Run run) throws IOException {
+        // Delivery can run after completion. Never read final state for a start event.
+        return buildJobModel(parent, run, null, 0L);
+    }
+
+    private static JobModel buildJobModel(Job parent, Run run, Result result, long duration) throws IOException {
         String rootUrl = Jenkins.get().getRootUrl();
 
         JobModel jobModel = new JobModel();
@@ -34,13 +43,11 @@ public class ModelBuilder {
             jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
 
-        Result result = run.getResult();
-
         BuildModel buildModel = new BuildModel();
         buildModel.setNumber(run.getNumber());
         buildModel.setQueueId(run.getQueueId());
         buildModel.setUrl(EventLimits.field(run.getUrl()));
-        buildModel.setDuration(run.getDuration());
+        buildModel.setDuration(duration);
         ParametersAction parametersAction = run.getAction(ParametersAction.class);
         // WorkflowRun.getEnvironment resolves macros across the entire build, even
         // when we only want three SCM fields. Never expand a template on this path.
@@ -80,8 +87,7 @@ public class ModelBuilder {
             jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
 
-        item.getCauses().stream().limit(8)
-                .forEach(cause -> jobModel.addCause(EventLimits.field(cause.getShortDescription())));
+        EventLimits.causes(item).forEach(jobModel::addCause);
 
         return jobModel;
     }
@@ -111,15 +117,17 @@ public class ModelBuilder {
     public static StageModel buildTaskModel(FlowNode node, StepLogCapture logs) {
         StageModel stageModel = taskMetadata(node);
         if (node instanceof StepEndNode) {
-            StepEndNode stepEndNode = (StepEndNode) node;
-            stepEndNode.getParents().forEach(parent -> {
+            List<FlowNode> parents = node.getParents();
+            if (!parents.isEmpty()) {
+                // A stage has one arguments/log pair. Select the last parent once
+                // instead of re-scanning the build index for every parallel branch.
+                FlowNode parent = parents.get(parents.size() - 1);
                 ArgumentsAction argumentsAction = parent.getAction(ArgumentsAction.class);
                 if (argumentsAction != null) {
                     stageModel.setArguments(EventLimits.arguments(argumentsAction.getArguments()));
                 }
-
                 logs.capture(parent, stageModel);
-            });
+            }
         }
 
         return stageModel;

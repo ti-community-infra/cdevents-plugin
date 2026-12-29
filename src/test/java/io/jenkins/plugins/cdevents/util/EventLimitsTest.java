@@ -5,6 +5,9 @@ package io.jenkins.plugins.cdevents.util;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import hudson.model.BooleanParameterValue;
+import hudson.model.Cause;
+import hudson.model.CauseAction;
+import hudson.model.Queue;
 import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
 import hudson.model.Run;
@@ -90,5 +93,36 @@ class EventLimitsTest {
         assertEquals(fallback, EventLimits.arguments(Map.of("chars", new char[8192])));
         assertEquals(fallback, EventLimits.arguments(Map.of("bytes", new byte[1024 * 1024])));
         assertEquals(fallback, EventLimits.arguments(Map.of("chars", new char[1024 * 1024])));
+    }
+
+    @Test
+    void boundsRepeatedCausesWithoutExpandingCountsOrFormattingRawNotes() {
+        Queue.WaitingItem item = mock(Queue.WaitingItem.class);
+        CauseAction action = mock(CauseAction.class);
+        when(item.getAction(CauseAction.class)).thenReturn(action);
+        Cause remote = new Cause.RemoteCause("example.org", "x".repeat(1024 * 1024));
+        when(action.getCauseCounts()).thenReturn(Map.of(remote, Integer.MAX_VALUE));
+        List<String> causes = EventLimits.causes(item);
+        assertEquals(8, causes.size());
+        assertTrue(causes.get(0).contains("example.org"));
+        assertTrue(causes.get(0).endsWith("[truncated]"));
+        assertTrue(causes.get(0).getBytes(UTF_8).length <= 4096);
+        assertSame(causes.get(0), causes.get(7));
+        verify(item, never()).getCauses();
+        verify(action, never()).getCauses();
+    }
+
+    @Test
+    void unknownCausesUseOnlyTheirType() {
+        Queue.WaitingItem item = mock(Queue.WaitingItem.class);
+        assertTrue(EventLimits.causes(item).isEmpty());
+        Cause custom = new Cause() {
+            @Override public String getShortDescription() {
+                throw new AssertionError("unbounded formatter");
+            }
+        };
+        CauseAction action = new CauseAction(new Cause.UserIdCause("alice"), custom);
+        when(item.getAction(CauseAction.class)).thenReturn(action);
+        assertEquals(List.of("Started by user alice", custom.getClass().getName()), EventLimits.causes(item));
     }
 }

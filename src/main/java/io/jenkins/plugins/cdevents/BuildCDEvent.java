@@ -58,7 +58,7 @@ public class BuildCDEvent {
                                                           TaskListener listener) throws IOException,
             InterruptedException {
         String pipelineFullName = EventLimits.field(run.getParent().getFullDisplayName());
-        JobModel pipelineData = ModelBuilder.buildJobModel(run.getParent(), run, listener);
+        JobModel pipelineData = ModelBuilder.buildStartedJobModel(run.getParent(), run);
         LOGGER.log(Level.INFO, "Building PipelineRunStarted model for " + pipelineFullName);
 
         PipelineRunStartedCDEvent event = new PipelineRunStartedCDEvent();
@@ -84,7 +84,7 @@ public class BuildCDEvent {
         Result runResult = run.getResult();
         if (runResult != null) {
             outcome = OutcomeMapper.mapResultToOutcome(runResult);
-            errors = outcome == CDEventConstants.Outcome.SUCCESS ? "" : run.getBuildStatusSummary().toString();
+            errors = outcome == CDEventConstants.Outcome.SUCCESS ? "" : runResult.toString();
         } else {
             outcome = CDEventConstants.Outcome.ERROR;
             errors = "Run was not able to produce a result.";

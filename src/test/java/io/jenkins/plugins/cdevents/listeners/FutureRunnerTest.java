@@ -8,6 +8,7 @@ import hudson.model.Queue;
 import hudson.model.TaskListener;
 import io.jenkins.plugins.cdevents.CDEventsPlugin;
 import io.jenkins.plugins.cdevents.EventState;
+import io.jenkins.plugins.cdevents.sinks.HttpSink;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -141,9 +142,11 @@ class FutureRunnerTest {
 
     @Test
     void pluginStopShutsDownBothQueues() {
-        try (MockedStatic<FutureRunner> runner = mockStatic(FutureRunner.class)) {
+        try (MockedStatic<FutureRunner> runner = mockStatic(FutureRunner.class);
+             MockedStatic<HttpSink> http = mockStatic(HttpSink.class)) {
             new CDEventsPlugin().stop();
             runner.verify(FutureRunner::shutdown);
+            http.verify(HttpSink::shutdown);
         }
     }
 
@@ -169,5 +172,44 @@ class FutureRunnerTest {
                 failure(queue.submit(new WeakReference<>(queue), ignored -> fail("stopped queue accepted work"))));
         assertEquals(0L, queue.statistics().get("queued"));
         assertEquals(1L, queue.statistics().get("rejected"));
+    }
+
+    @Test
+    void reclaimsStaleCollectedAndCancelledSlotsBeforeRejectingFreshWork() throws Exception {
+        CountDownLatch busy = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicLong clock = new AtomicLong();
+        try (DeliveryQueue queue = new DeliveryQueue("runs", 1, 4, clock::get)) {
+            WeakReference<Object> live = new WeakReference<>(queue);
+            List<String> sent = new ArrayList<>();
+            queue.submit(live, ignored -> {
+                busy.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+            });
+            assertTrue(busy.await(5, TimeUnit.SECONDS));
+            var old = queue.submit(live, ignored -> fail("expired"));
+            clock.set(TimeUnit.SECONDS.toNanos(61));
+            var first = queue.submit(live, ignored -> sent.add("first"));
+            WeakReference<Object> gone = new WeakReference<>(queue);
+            var lost = queue.submit(gone, ignored -> fail("collected"));
+            gone.clear();
+            var cancelled = queue.submit(live, ignored -> fail("cancelled"));
+            cancelled.cancel(false);
+            var fresh = queue.submit(live, ignored -> sent.add("fresh"));
+            assertFalse(fresh.isDone());
+            assertEquals(2L, queue.statistics().get("queued"));
+            assertEquals(0L, queue.statistics().get("rejected"));
+            assertEquals(1L, queue.statistics().get("expired"));
+            assertEquals(1L, queue.statistics().get("collected"));
+            assertInstanceOf(RejectedExecutionException.class, failure(old));
+            assertInstanceOf(RejectedExecutionException.class, failure(lost));
+            assertTrue(cancelled.isCancelled());
+            release.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            fresh.get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("first", "fresh"), sent);
+        } finally {
+            release.countDown();
+        }
     }
 }

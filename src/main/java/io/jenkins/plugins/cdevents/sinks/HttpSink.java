@@ -22,6 +22,17 @@ import org.apache.http.impl.client.HttpClientBuilder;
 import hudson.ProxyConfiguration;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -34,7 +45,38 @@ public class HttpSink extends CDEventsSink {
             .setConnectTimeout(3_000)
             .setSocketTimeout(10_000)
             .build();
+    // Socket timeouts do not cover DNS or a peer that keeps sending header bytes.
+    // Only the bounded HTTP request crosses this boundary, never a Jenkins object.
+    private static final ThreadPoolExecutor REQUESTS = requestPool();
+    private final long deadlineMillis;
     private final ProxyConfiguration proxy = Jenkins.get().proxy;
+
+    public HttpSink() {
+        this(15_000);
+    }
+
+    HttpSink(long deadlineMillis) {
+        this.deadlineMillis = deadlineMillis;
+    }
+
+    private static ThreadPoolExecutor requestPool() {
+        AtomicLong sequence = new AtomicLong();
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(4), runnable -> {
+                    Thread thread = new Thread(null, runnable, "cdevents-http-" + sequence.incrementAndGet(), 0, false);
+                    thread.setDaemon(true);
+                    thread.setContextClassLoader(HttpSink.class.getClassLoader());
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    public static void shutdown() {
+        for (Runnable pending : REQUESTS.shutdownNow()) {
+            ((FutureTask<?>) pending).cancel(false);
+        }
+    }
 
     private static String getSinkUrl() {
         return CDEventsGlobalConfig.get().getHttpSinkUrl();
@@ -50,6 +92,39 @@ public class HttpSink extends CDEventsSink {
         httpPost.setHeader("Content-type", STRUCTURED_CONTENT_TYPE);
 
         HttpHost httpProxy = (proxy != null ? new HttpHost(proxy.name, proxy.port) : null);
+        FutureTask<Integer> request = new FutureTask<>(() -> execute(httpPost, httpProxy));
+        try {
+            REQUESTS.execute(request);
+            int statusCode = request.get(deadlineMillis, TimeUnit.MILLISECONDS);
+            if (statusCode < 200 || statusCode >= 300) {
+                throw new IOException("HTTP sink endpoint returned HTTP " + statusCode);
+            }
+            LOGGER.log(Level.INFO, "Response from HTTP Sink Endpoint: HTTP " + statusCode);
+        } catch (TimeoutException e) {
+            throw new SocketTimeoutException("HTTP sink exceeded its total request deadline");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("HTTP sink interrupted");
+        } catch (RejectedExecutionException | CancellationException e) {
+            throw new IOException("HTTP sink saturated or stopped", e);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            if (cause instanceof Error) {
+                throw (Error) cause;
+            }
+            throw new IOException("HTTP sink failed", cause);
+        } finally {
+            if (request.cancel(true)) {
+                REQUESTS.remove(request);
+                httpPost.abort();
+            }
+        }
+    }
+
+    private static int execute(HttpPost httpPost, HttpHost httpProxy) throws IOException {
         try (CloseableHttpClient client = HttpClientBuilder.create()
                 .useSystemProperties()
                 .setDefaultRequestConfig(TIMEOUTS)
@@ -57,11 +132,7 @@ public class HttpSink extends CDEventsSink {
                 .setProxy(httpProxy)
                 .build();
              CloseableHttpResponse response = client.execute(httpPost)) {
-            int statusCode = response.getStatusLine().getStatusCode();
-            if (statusCode < 200 || statusCode >= 300) {
-                throw new IOException("HTTP sink endpoint returned HTTP " + statusCode);
-            }
-            LOGGER.log(Level.INFO, "Response from HTTP Sink Endpoint: HTTP " + statusCode);
+            return response.getStatusLine().getStatusCode();
         }
     }
 }

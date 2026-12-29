@@ -129,13 +129,60 @@ class EventSizeTest {
             for (CloudEvent event : List.of(BuildCDEvent.buildPipelineRunStartedModel(run, TaskListener.NULL),
                     BuildCDEvent.buildPipelineRunFinishedModel(run, TaskListener.NULL))) {
                 JsonNode build = mapper.readTree(event.getData().toBytes()).at("/customData/build");
-                assertEquals("SUCCESS", build.path("status").asText());
+                if (event.getType().contains(".started.")) {
+                    assertFalse(build.hasNonNull("status"));
+                } else {
+                    assertEquals("SUCCESS", build.path("status").asText());
+                }
                 assertEquals("https://ci.example/job/test/1/", build.path("fullUrl").asText());
                 assertEquals("main", build.at("/scmState/branch").asText());
                 assertEquals("abc", build.at("/scmState/commit").asText());
                 assertFalse(build.path("scmState").hasNonNull("url"));
                 assertTrue(build.at("/parameters/DATA").asText().endsWith("[truncated]"));
             }
+        }
+    }
+
+    @Test
+    void delayedStartDoesNotReadTheCompletedRunsResultOrDuration() throws Exception {
+        FreeStyleBuild run = build();
+        doReturn(Result.FAILURE).when(run).getResult();
+        doReturn(7500L).when(run).getDuration();
+        doReturn(null).when(run).getAction(ParametersAction.class);
+        try (MockedStatic<Jenkins> js = mockStatic(Jenkins.class)) {
+            Jenkins jenkins = mock(Jenkins.class);
+            Authentication auth = mock(Authentication.class);
+            when(auth.getCredentials()).thenReturn("test");
+            js.when(Jenkins::get).thenReturn(jenkins);
+            js.when(Jenkins::getAuthentication2).thenReturn(auth);
+            CloudEvent event = BuildCDEvent.buildPipelineRunStartedModel(run, TaskListener.NULL);
+            JsonNode build = mapper.readTree(event.getData().toBytes()).at("/customData/build");
+            assertFalse(build.hasNonNull("status"));
+            assertEquals(0, build.path("duration").asLong());
+            verify(run, never()).getResult();
+            verify(run, never()).getDuration();
+        }
+    }
+
+    @Test
+    void reportsFailureFromCurrentResultWithoutWalkingHistory() throws Exception {
+        FreeStyleBuild run = build();
+        doReturn(Result.FAILURE).when(run).getResult();
+        doReturn(7500L).when(run).getDuration();
+        doReturn(null).when(run).getAction(ParametersAction.class);
+        doThrow(new AssertionError("history lookup")).when(run).getBuildStatusSummary();
+        try (MockedStatic<Jenkins> js = mockStatic(Jenkins.class)) {
+            Jenkins jenkins = mock(Jenkins.class);
+            Authentication auth = mock(Authentication.class);
+            when(auth.getCredentials()).thenReturn("test");
+            js.when(Jenkins::get).thenReturn(jenkins);
+            js.when(Jenkins::getAuthentication2).thenReturn(auth);
+            CloudEvent event = BuildCDEvent.buildPipelineRunFinishedModel(run, TaskListener.NULL);
+            JsonNode data = mapper.readTree(event.getData().toBytes());
+            assertEquals("FAILURE", data.at("/customData/build/status").asText());
+            assertEquals(7500, data.at("/customData/build/duration").asLong());
+            assertEquals("FAILURE", data.at("/subject/content/errors").asText());
+            verify(run, never()).getPreviousBuild();
         }
     }
 }

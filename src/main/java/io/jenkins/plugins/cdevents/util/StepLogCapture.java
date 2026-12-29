@@ -40,7 +40,7 @@ public final class StepLogCapture implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(StepLogCapture.class.getName());
     private static final int MAX_BYTES = 64 * 1024;
     private static final int MAX_INDEX_BYTES = 128 * 1024;
-    private static final int NOTE_LOOKBEHIND = 8192;
+    private static final int NOTE_LOOKBEHIND = 64 * 1024;
     private static final String TRUNCATED = "[truncated]\n";
     private static final int MAX_IN_FLIGHT = 4;
     private static final Semaphore SLOTS = new Semaphore(MAX_IN_FLIGHT);
@@ -140,7 +140,7 @@ public final class StepLogCapture implements AutoCloseable {
         ByteArrayOutputStream snapshot = new ByteArrayOutputStream(budget);
         long unused = logText.writeRawLogTo(start, new LimitedOutputStream(snapshot, budget));
         byte[] raw = snapshot.toByteArray();
-        int offset = cut == 0 ? 0 : skipPartialNote(raw, (int) (cut - start), start > 0);
+        int offset = cut == 0 ? 0 : skipPartialNote(raw, (int) (cut - start));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         // The console filter buffers a whole line. Only feed it the bounded tail.
         try (PlainTextConsoleOutputStream plain = new PlainTextConsoleOutputStream(output)) {
@@ -155,46 +155,19 @@ public final class StepLogCapture implements AutoCloseable {
 
     // ConsoleNote is an ASCII preamble, Base64 payload and ANSI reset. Keep
     // byte offsets intact until after filtering, even if the cut splits UTF-8.
-    private static int skipPartialNote(byte[] raw, int cut, boolean partialWindow) {
+    private static int skipPartialNote(byte[] raw, int cut) {
         if (cut >= raw.length) {
             return raw.length;
         }
+        // A Base64-looking line ending in an ANSI reset is also ordinary build
+        // output. Only discard a fragment when both ConsoleNote markers are visible.
         String window = new String(raw, StandardCharsets.ISO_8859_1);
         int open = window.lastIndexOf(ConsoleNote.PREAMBLE_STR, cut - 1);
-        if (open >= 0) {
-            int close = window.indexOf(ConsoleNote.POSTAMBLE_STR, open + ConsoleNote.PREAMBLE_STR.length());
-            return close < 0 ? raw.length : Math.max(cut, close + ConsoleNote.POSTAMBLE_STR.length());
+        if (open < 0) {
+            return cut;
         }
-        // A long note can start before our lookbehind. An ANSI reset by itself
-        // is common in colored output, so require a continuous encoded prefix.
-        if (partialWindow) {
-            int close = window.indexOf(ConsoleNote.POSTAMBLE_STR);
-            int end = close + ConsoleNote.POSTAMBLE_STR.length();
-            if (close >= 0 && end > cut && isEncodedPrefix(window, close)) {
-                return end;
-            }
-        }
-        return cut;
-    }
-
-    private static boolean isEncodedPrefix(String text, int end) {
-        // The read window can itself start in the preamble.
-        int from = 0;
-        String marker = ConsoleNote.PREAMBLE_STR;
-        for (int i = 1; i < marker.length(); i++) {
-            if (text.startsWith(marker.substring(i))) {
-                from = marker.length() - i;
-                break;
-            }
-        }
-        for (int i = from; i < end; i++) {
-            char c = text.charAt(i);
-            if (!(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
-                    || c == '+' || c == '/' || c == '=')) {
-                return false;
-            }
-        }
-        return true;
+        int close = window.indexOf(ConsoleNote.POSTAMBLE_STR, open + ConsoleNote.PREAMBLE_STR.length());
+        return close < 0 ? cut : Math.max(cut, close + ConsoleNote.POSTAMBLE_STR.length());
     }
 
     private static final class LimitedOutputStream extends OutputStream {

@@ -125,6 +125,12 @@ The HTTP sink sends the encoded bytes directly.
 | Error message | 8 KiB UTF-8 |
 | Other text fields | 4 KiB UTF-8 per field, up to eight queue causes |
 
+Queue events read at most eight entries from Jenkins cause counts, including repetitions.
+The plugin limits remote notes, user IDs and upstream project names before formatting.
+Other causes emit only their class name. Pipeline start events omit the final status and
+use zero duration even when delivered after completion. Pipeline finish events use the
+current result for failure details and never look up earlier builds.
+
 The plugin reads non-sensitive string and boolean build parameters directly. It skips other
 parameter types, leaves variable references literal, and never builds the full environment.
 SCM fields come from the retained `GIT_URL`, `GIT_BRANCH` and `GIT_COMMIT` parameters when present.
@@ -133,9 +139,13 @@ Step arguments preserve simple scalar and container values. Byte arrays use Base
 and character arrays use JSON strings. Unsupported objects become `[omitted]`, and oversized
 or deeply nested argument maps become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
 
+When several branches join, the plugin takes arguments and log text from the last parent
+in Jenkins graph order. It reads at most one step snapshot per event.
+
 For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
-`[truncated]` marker for longer logs. For a truncated log the reader examines up to 8 KiB before
-the cut to discard partial Jenkins console annotations. The complete log stays in Jenkins.
+`[truncated]` marker for longer logs. The reader examines up to 64 KiB before the cut to find
+Jenkins console annotations. It drops a partial annotation only if both markers are visible.
+The complete log stays in Jenkins.
 
 Before opening a step snapshot, the plugin checks the size of the log index because
 `FileLogStorage` scans the index even for a small tail. The event omits the log if the
@@ -151,8 +161,12 @@ Pipeline starts running or resumes. After completion, delayed events omit log te
 cannot reopen the closed build's log storage.
 
 The HTTP sink logs the response status only. Each request allows 3 seconds to acquire a connection,
-3 seconds to connect, and 10 seconds of socket read inactivity. These limits do not impose a
-total deadline on a response that keeps sending data. Select Syslog to send events to the system logger.
+3 seconds to connect and 10 seconds of socket read inactivity. A 15-second total deadline
+limits the delivery worker's wait, including DNS and response headers that keep arriving.
+The plugin cancels the request and aborts the connection on timeout. A separate HTTP pool
+limits network work to four threads and four waiting requests carrying encoded payloads.
+If all slots are occupied, the sink fails fast. A blocking DNS lookup may continue in
+that pool after cancellation. Select Syslog to send events to the system logger.
 
 ### Asynchronous delivery
 
@@ -170,7 +184,8 @@ hold the build listener. At dequeue time the worker drops events that have waite
 60 seconds or whose source has been garbage collected. Each drop
 completes the future exceptionally. A running worker may hold its source until delivery ends.
 
-When a queue fills, the plugin drops the new event and completes its future exceptionally.
+When a queue fills, the plugin reclaims expired, cancelled and collected entries before
+admitting new work. If it remains full, the new event's future fails immediately.
 It never waits for a queue slot or sends an event on the Jenkins callback thread. Delivery order
 across queues is not guaranteed. Stopping the plugin cancels pending work and interrupts workers.
 
