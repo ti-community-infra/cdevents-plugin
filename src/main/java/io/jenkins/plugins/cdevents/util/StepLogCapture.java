@@ -138,7 +138,10 @@ public final class StepLogCapture implements AutoCloseable {
         long start = Math.max(0, cut - NOTE_LOOKBEHIND);
         int budget = (int) (length - start);
         ByteArrayOutputStream snapshot = new ByteArrayOutputStream(budget);
-        long unused = logText.writeRawLogTo(start, new LimitedOutputStream(snapshot, budget));
+        long end = logText.writeRawLogTo(start, new LimitedOutputStream(snapshot, budget));
+        if (end != length) {
+            throw new IOException("Step log changed during capture");
+        }
         byte[] raw = snapshot.toByteArray();
         int offset = cut == 0 ? 0 : skipPartialNote(raw, (int) (cut - start));
         ByteArrayOutputStream output = new ByteArrayOutputStream();

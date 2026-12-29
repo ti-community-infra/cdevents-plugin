@@ -150,4 +150,12 @@ class StepLogReaderTest {
         assertEquals(65536, output.length());
         assertEquals("[truncated]\n" + tail, output);
     }
+
+    @Test
+    void discardsASnapshotThatShrankDuringTheRead() throws IOException {
+        AnnotatedLargeText<?> log = mock(AnnotatedLargeText.class);
+        when(log.length()).thenReturn(100L);
+        when(log.writeRawLogTo(eq(0L), any(OutputStream.class))).thenReturn(0L);
+        assertThrows(IOException.class, () -> StepLogCapture.readStepLog(log));
+    }
 }

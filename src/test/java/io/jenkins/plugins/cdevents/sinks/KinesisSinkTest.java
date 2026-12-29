@@ -173,4 +173,43 @@ class KinesisSinkTest {
             KinesisSink.nullifyKinesisClient();
         }
     }
+
+    @Test
+    void keepsEachDeliveryOnItsOriginalStream() throws Exception {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            KinesisSink first = new KinesisSink();
+            when(mockGlobalConfig.getKinesisStreamName()).thenReturn("next");
+            KinesisSink second = new KinesisSink();
+            first.sendCloudEvent(cloudEvent);
+            second.sendCloudEvent(cloudEvent);
+            verify(mockKinesisClient).putRecord(argThat((PutRecordRequest r) -> "hello".equals(r.getStreamName())));
+            verify(mockKinesisClient).putRecord(argThat((PutRecordRequest r) -> "next".equals(r.getStreamName())));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
+        }
+    }
+
+    @Test
+    void releasesTheSharedClientOnceOnConfigurationReset() {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            new KinesisSink();
+            new KinesisSink();
+            verify(mockClientBuilder).build();
+            KinesisSink.nullifyKinesisClient();
+            KinesisSink.nullifyKinesisClient();
+            verify(mockKinesisClient).shutdown();
+        } finally {
+            KinesisSink.nullifyKinesisClient();
+        }
+    }
 }

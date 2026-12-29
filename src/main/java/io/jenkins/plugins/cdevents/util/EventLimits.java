@@ -135,7 +135,8 @@ public final class EventLimits {
             if (parameter instanceof StringParameterValue) {
                 value = field(((StringParameterValue) parameter).getValue());
             } else if (parameter instanceof BooleanParameterValue) {
-                value = ((BooleanParameterValue) parameter).getValue().toString();
+                Boolean flag = ((BooleanParameterValue) parameter).getValue();
+                value = flag == null ? null : flag.toString();
             } else {
                 continue;
             }

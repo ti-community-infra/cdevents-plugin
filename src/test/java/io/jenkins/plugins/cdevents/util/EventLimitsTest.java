@@ -143,4 +143,13 @@ class EventLimitsTest {
         when(action.getParameters()).thenReturn(List.of(new StringParameterValue("DEFINED", "keep")));
         assertEquals(Map.of("DEFINED", "keep"), EventLimits.parameters(action));
     }
+
+    @Test
+    void omitsNullBooleanAndPreservesFalse() throws IOException {
+        BooleanParameterValue missing = mock(BooleanParameterValue.class);
+        when(missing.getName()).thenReturn("MISSING");
+        doReturn(null).when(missing).getValue();
+        ParametersAction action = new ParametersAction(missing, new BooleanParameterValue("FLAG", false));
+        assertEquals(Map.of("FLAG", "false"), EventLimits.parameters(action));
+    }
 }
