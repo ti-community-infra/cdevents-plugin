@@ -10,6 +10,7 @@ import org.jenkinsci.plugins.workflow.actions.LogAction;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.log.FileLogStorage;
 import org.jenkinsci.plugins.workflow.log.LogStorage;
+import org.kohsuke.accmod.restrictions.suppressions.SuppressRestrictedWarnings;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -52,6 +53,9 @@ public final class StepLogCapture implements AutoCloseable {
         }
     }
 
+    // LogAction alone cannot identify an eager backend before it allocates the log.
+    // Limit the beta API dependency to the storage check and snapshot read.
+    @SuppressRestrictedWarnings(LogStorage.class)
     void capture(FlowNode parent, StageModel stage) {
         if (!acquired || !STREAMING) {
             return;

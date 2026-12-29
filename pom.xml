@@ -68,6 +68,14 @@
             <artifactId>workflow-cps</artifactId>
         </dependency>
 
+        <!-- Method-scoped opt-in to the Pipeline LogStorage beta API. -->
+        <dependency>
+            <groupId>org.kohsuke</groupId>
+            <artifactId>access-modifier-suppressions</artifactId>
+            <version>${access-modifier-checker.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- for HTTP sink-->
         <dependency>
             <groupId>org.jenkins-ci.plugins</groupId>
