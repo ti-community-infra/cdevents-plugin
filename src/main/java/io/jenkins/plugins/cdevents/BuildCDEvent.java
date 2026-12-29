@@ -8,11 +8,14 @@ package io.jenkins.plugins.cdevents;
 import dev.cdevents.CDEvents;
 import dev.cdevents.constants.CDEventConstants;
 import dev.cdevents.events.*;
+import dev.cdevents.exception.CDEventsException;
+import dev.cdevents.models.CDEvent;
 import hudson.model.Queue;
 import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
 import io.cloudevents.CloudEvent;
+import io.cloudevents.core.v03.CloudEventBuilder;
 import io.jenkins.plugins.cdevents.models.JobModel;
 import io.jenkins.plugins.cdevents.models.QueuedJobModel;
 import io.jenkins.plugins.cdevents.models.StageModel;
@@ -23,12 +26,31 @@ import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public class BuildCDEvent {
 
     private static final Logger LOGGER = Logger.getLogger("BuildCDEvent");
+
+    // SDK 0.1.2 logs the entire JSON payload at INFO in cdEventAsCloudEvent.
+    // Keep its validation and v0.3 envelope without logging step output.
+    private static CloudEvent toCloudEvent(CDEvent event) {
+        if (!CDEvents.validateCDEvent(event)) {
+            throw new CDEventsException("CDEvent validation failed against schema URL - " + event.schemaURL());
+        }
+        return new CloudEventBuilder()
+                .withId(UUID.randomUUID().toString())
+                .withSource(event.getContext().getSource())
+                .withType(event.getContext().getType())
+                .withDataContentType("application/json")
+                .withData(CDEvents.cdEventAsJson(event).getBytes(StandardCharsets.UTF_8))
+                .withTime(OffsetDateTime.now())
+                .build();
+    }
 
     public static CloudEvent buildPipelineRunStartedModel(Run run,
                                                           TaskListener listener) throws IOException,
@@ -45,7 +67,7 @@ public class BuildCDEvent {
         event.setCustomData(pipelineData);
         event.setCustomDataContentType("application/json");
 
-        return CDEvents.cdEventAsCloudEvent(event);
+        return toCloudEvent(event);
     }
 
     public static CloudEvent buildPipelineRunFinishedModel(Run run,
@@ -76,7 +98,7 @@ public class BuildCDEvent {
         event.setSubjectOutcome(outcome);
         event.setSubjectErrors(errors);
 
-        return CDEvents.cdEventAsCloudEvent(event);
+        return toCloudEvent(event);
     }
 
     public static CloudEvent buildPipelineRunQueuedModel(Queue.WaitingItem item) {
@@ -91,7 +113,7 @@ public class BuildCDEvent {
         event.setCustomData(pipelineData);
         event.setCustomDataContentType("application/json");
 
-        return CDEvents.cdEventAsCloudEvent(event);
+        return toCloudEvent(event);
     }
 
     public static CloudEvent buildTaskRunStartedModel(Run run, FlowNode node) {
@@ -109,7 +131,7 @@ public class BuildCDEvent {
         event.setCustomData(taskRunData);
         event.setCustomDataContentType("application/json");
 
-        return CDEvents.cdEventAsCloudEvent(event);
+        return toCloudEvent(event);
     }
 
     public static CloudEvent buildTaskRunFinishedModel(Run run, FlowNode node) {
@@ -141,6 +163,6 @@ public class BuildCDEvent {
         event.setSubjectOutcome(outcome);
         event.setSubjectErrors(errors);
 
-        return CDEvents.cdEventAsCloudEvent(event);
+        return toCloudEvent(event);
     }
 }
