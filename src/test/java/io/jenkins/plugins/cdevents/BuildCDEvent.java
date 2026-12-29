@@ -52,7 +52,7 @@ class BuildCDEventTest {
     @Test
     void buildPipelineRunStartedModel() throws IOException, InterruptedException {
         try (MockedStatic<ModelBuilder> modelBuilder = getMockedModelBuilder()) {
-            modelBuilder.when(() -> ModelBuilder.buildJobModel(job, run, taskListener)).thenReturn(new JobModel());
+            modelBuilder.when(() -> ModelBuilder.buildStartedJobModel(run.getParent(), run)).thenReturn(new JobModel());
             when(run.getParent().getFullDisplayName()).thenReturn("TestJob1");
             when(run.getUrl()).thenReturn("http://localhost/job/1/stage/1");
             when(run.getId()).thenReturn("1");

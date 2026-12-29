@@ -48,6 +48,12 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- SDK 0.1.2 selects 1.0.80, which rebuilds meta-schema maps during type checks. -->
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>1.0.88</version>
+            </dependency>
             <dependency>
                 <groupId>io.jenkins.tools.bom</groupId>
                 <artifactId>bom-2.401.x</artifactId>
@@ -66,6 +72,14 @@
         <dependency>
             <groupId>org.jenkins-ci.plugins.workflow</groupId>
             <artifactId>workflow-cps</artifactId>
+        </dependency>
+
+        <!-- Method-scoped opt-in to the Pipeline LogStorage beta API. -->
+        <dependency>
+            <groupId>org.kohsuke</groupId>
+            <artifactId>access-modifier-suppressions</artifactId>
+            <version>${access-modifier-checker.version}</version>
+            <scope>provided</scope>
         </dependency>
 
         <!-- for HTTP sink-->

@@ -5,8 +5,6 @@
 
 package io.jenkins.plugins.cdevents.util;
 
-import hudson.EnvVars;
-import hudson.console.AnnotatedLargeText;
 import hudson.model.*;
 import io.jenkins.plugins.cdevents.models.*;
 import jenkins.model.Jenkins;
@@ -16,66 +14,62 @@ import org.jenkinsci.plugins.workflow.cps.nodes.StepEndNode;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 
 import java.io.IOException;
-import java.io.StringWriter;
+import java.util.List;
+import java.util.Map;
 
 public class ModelBuilder {
+    private static final int MAX_PARENT_LOOKUPS = 8;
 
     public static JobModel buildJobModel(Job parent, Run run, TaskListener listener) throws IOException, InterruptedException {
+        return buildJobModel(parent, run, run.getResult(), run.getDuration());
+    }
 
+    public static JobModel buildStartedJobModel(Job parent, Run run) throws IOException {
+        // Delivery can run after completion. Never read final state for a start event.
+        return buildJobModel(parent, run, null, 0L);
+    }
+
+    private static JobModel buildJobModel(Job parent, Run run, Result result, long duration) throws IOException {
         String rootUrl = Jenkins.get().getRootUrl();
 
         JobModel jobModel = new JobModel();
 
-        jobModel.setName(parent.getName());
-        jobModel.setDisplayName(parent.getDisplayName());
-        jobModel.setUrl(parent.getUrl());
+        jobModel.setName(EventLimits.field(parent.getName()));
+        jobModel.setDisplayName(EventLimits.field(parent.getDisplayName()));
+        jobModel.setUrl(EventLimits.field(parent.getUrl()));
 
         String userName = Jenkins.getAuthentication2().getCredentials().toString();
         User user = Jenkins.get().getUser(userName);
         if (user != null) {
-            jobModel.setUserId(user.getId());
-            jobModel.setUserName(user.getFullName());
+            jobModel.setUserId(EventLimits.field(user.getId()));
+            jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
-
-        Result result = run.getResult();
 
         BuildModel buildModel = new BuildModel();
         buildModel.setNumber(run.getNumber());
         buildModel.setQueueId(run.getQueueId());
-        buildModel.setUrl(run.getUrl());
-        buildModel.setDuration(run.getDuration());
+        buildModel.setUrl(EventLimits.field(run.getUrl()));
+        buildModel.setDuration(duration);
         ParametersAction parametersAction = run.getAction(ParametersAction.class);
-        if (parametersAction != null) {
-            EnvVars envVars = new EnvVars();
-            for (ParameterValue parameterValue : parametersAction.getParameters()) {
-                if (!parameterValue.isSensitive()) {
-                    parameterValue.buildEnvironment(run, envVars);
-                }
-            }
-            buildModel.setParameters(envVars);
-        }
-        jobModel.setBuild(buildModel);
-
-        EnvVars envVars = run.getEnvironment(listener);
-
+        // WorkflowRun.getEnvironment resolves macros across the entire build, even
+        // when we only want three SCM fields. Never expand a template on this path.
         ScmState scmState = new ScmState();
-        if (envVars.get("GIT_URL") != null) {
-            scmState.setUrl(envVars.get("GIT_URL"));
-        }
-        if (envVars.get("GIT_BRANCH") != null) {
-            scmState.setBranch(envVars.get("GIT_BRANCH"));
-        }
-        if (envVars.get("GIT_COMMIT") != null) {
-            scmState.setCommit(envVars.get("GIT_COMMIT"));
+        if (parametersAction != null) {
+            Map<String, String> params = EventLimits.parameters(parametersAction);
+            buildModel.setParameters(params);
+            scmState.setUrl(params.get("GIT_URL"));
+            scmState.setBranch(params.get("GIT_BRANCH"));
+            scmState.setCommit(params.get("GIT_COMMIT"));
         }
         buildModel.setScmState(scmState);
         if (result != null) {
             buildModel.setStatus(result.toString());
         }
         if (rootUrl != null) {
-            buildModel.setFullUrl(rootUrl + run.getUrl());
+            buildModel.setFullUrl(EventLimits.field(rootUrl) + EventLimits.field(run.getUrl()));
         }
 
+        jobModel.setBuild(buildModel);
         return jobModel;
     }
 
@@ -84,54 +78,81 @@ public class ModelBuilder {
 
         QueuedJobModel jobModel = new QueuedJobModel();
 
-        jobModel.setName(item.task.getFullDisplayName());
-        jobModel.setUrl(rootUrl + item.task.getUrl() + item.getId() + '/');
+        jobModel.setName(EventLimits.field(item.task.getFullDisplayName()));
+        jobModel.setUrl(EventLimits.field(rootUrl) + EventLimits.field(item.task.getUrl()) + item.getId() + '/');
         jobModel.setId(item.getId());
 
         String userName = Jenkins.getAuthentication2().getCredentials().toString();
         User user = Jenkins.get().getUser(userName);
         if (user != null) {
-            jobModel.setUserId(user.getId());
-            jobModel.setUserName(user.getFullName());
+            jobModel.setUserId(EventLimits.field(user.getId()));
+            jobModel.setUserName(EventLimits.field(user.getFullName()));
         }
 
-        item.getCauses().forEach(cause -> jobModel.addCause(cause.getShortDescription()));
+        EventLimits.causes(item).forEach(jobModel::addCause);
 
         return jobModel;
     }
 
     public static StageModel buildTaskModel(Run run, FlowNode node) {
+        if (!(node instanceof StepEndNode)) {
+            return taskMetadata(node);
+        }
+        try (StepLogCapture logs = StepLogCapture.tryOpen()) {
+            return buildTaskModel(node, logs);
+        }
+    }
+
+    private static StageModel taskMetadata(FlowNode node) {
         StageModel stageModel = new StageModel();
 
-        stageModel.setStageName(node.getDisplayName());
+        stageModel.setStageName(EventLimits.field(node.getDisplayName()));
         try {
-            stageModel.setStageNodeUrl(node.getUrl());
+            stageModel.setStageNodeUrl(EventLimits.field(node.getUrl()));
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
 
+        return stageModel;
+    }
+
+    public static StageModel buildTaskModel(FlowNode node, StepLogCapture logs) {
+        StageModel stageModel = taskMetadata(node);
         if (node instanceof StepEndNode) {
-            StepEndNode stepEndNode = (StepEndNode) node;
-            stepEndNode.getParents().forEach(parent -> {
+            FlowNode parent = selectParent(node.getParents());
+            if (parent != null) {
                 ArgumentsAction argumentsAction = parent.getAction(ArgumentsAction.class);
                 if (argumentsAction != null) {
-                    stageModel.setArguments(argumentsAction.getArguments());
+                    stageModel.setArguments(EventLimits.arguments(argumentsAction.getArguments()));
                 }
-
-                LogAction logAction = parent.getAction(LogAction.class);
-                if (logAction != null) {
-                    StringWriter writer = new StringWriter();
-                    try {
-                        AnnotatedLargeText logText = logAction.getLogText();
-                        long unused = logText.writeLogTo(0, writer);
-                        stageModel.setLog(writer.toString());
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                }
-            });
+                logs.capture(parent, stageModel);
+            }
         }
 
         return stageModel;
+    }
+
+    // Keep the arguments and log together. A join may end with empty branches.
+    // Inspect only a bounded suffix and open at most one log snapshot.
+    private static FlowNode selectParent(List<FlowNode> parents) {
+        int count = parents.size();
+        if (count == 1) {
+            return parents.get(0);
+        }
+        FlowNode fallback = null;
+        int start = Math.max(0, count - MAX_PARENT_LOOKUPS);
+        for (int i = count - 1; i >= start; i--) {
+            FlowNode parent = parents.get(i);
+            if (parent == null) {
+                continue;
+            }
+            if (parent.getAction(LogAction.class) != null) {
+                return parent;
+            }
+            if (fallback == null && parent.getAction(ArgumentsAction.class) != null) {
+                fallback = parent;
+            }
+        }
+        return fallback;
     }
 }

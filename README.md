@@ -109,6 +109,102 @@ adapters.
 | ![Kinesis](images/plugin-config-kinesis.png) | Kinesis   | Use `Kinesis` to send the CDEvents to an [AWS Kinesis](https://aws.amazon.com/kinesis/) Data Stream to capture, process, and store the CDEvents. |
 | ![HTTP](images/plugin-config-http.png)       | HTTP      | Use `HTTP` to send the CDEvents to an HTTPEndpoint.                                                                                              |
 
+### Event size limits
+
+All sinks use compact structured JSON. The plugin limits each encoded CloudEvent to 256 KiB,
+reserving 16 KiB for envelope attributes. If the event data exceeds its budget after JSON escaping,
+the plugin retries with the original context and subject, including the outcome, and replaces
+optional data with a truncation marker. Step events also retain their stage name and URL.
+The HTTP sink sends the encoded bytes directly.
+
+| Data | Limit |
+| --- | --- |
+| Individual build parameter value | 4 KiB UTF-8 |
+| Build parameters | 32 KiB JSON, omitting remaining entries when full |
+| Step arguments | 16 KiB JSON, up to eight nesting levels |
+| Error message | 8 KiB UTF-8 |
+| Other text fields | 4 KiB UTF-8 per field, up to eight queue causes |
+
+Queue events read at most eight entries from Jenkins cause counts, including repetitions.
+The plugin limits remote notes, user IDs and upstream project names before formatting.
+Other causes emit only their class name. Pipeline start events omit the final status and
+use zero duration even when delivered after completion. Pipeline finish events use the
+current result for failure details and never look up earlier builds.
+
+The plugin checks the parameter count before asking Jenkins to filter the list. It omits
+all parameters above 1,024 entries. For smaller lists it reads only the non-sensitive
+string and boolean values returned by Jenkins after filtering. It skips other
+parameter types, leaves variable references literal, and never builds the full environment.
+SCM fields come from the retained `GIT_URL`, `GIT_BRANCH` and `GIT_COMMIT` parameters when present.
+
+Step arguments preserve simple scalar and container values. Byte arrays use Base64 strings
+and character arrays use JSON strings. Unsupported objects become `[omitted]`, and oversized
+or deeply nested argument maps become `{"truncated":true}`. Overlong source URLs use `jenkins/` to avoid invalid partial URIs.
+
+When branches join, the plugin checks up to eight parents in reverse graph order. It uses
+the first parent with a log action, or the first with arguments if none has a log action.
+Arguments and log text always come from the same parent. Each event reads at most one snapshot.
+A finished step with no error action reports success.
+
+For completed steps, `customData.log` can contain up to 64 KiB of UTF-8 text, including the
+`[truncated]` marker for longer logs. The reader examines up to 64 KiB before the cut to find
+Jenkins console annotations. It drops a partial annotation only if both markers are visible.
+The complete log stays in Jenkins.
+
+Before opening a step snapshot, the plugin checks the size of the log index because
+`FileLogStorage` scans the index even for a small tail. The event omits the log if the
+index is missing, unreadable, not a regular file or larger than 128 KiB at the time of
+the check. Jenkins can still append to the index during the read.
+
+Up to four step events per controller can carry logs at the same time, including while the sink
+sends them. Additional events proceed immediately without log text. The plugin also skips log
+text when the storage backend lacks the streaming Jenkins Pipeline `FileLogStorage` implementation,
+when the log exceeds its snapshot size during a read, or when a read fails. This includes older
+`workflow-api` versions that load the full step into memory. Storage is resolved only when a
+Pipeline starts running or resumes. After completion, delayed events omit log text so they
+cannot reopen the closed build's log storage.
+
+The HTTP sink logs the response status only. It sets HTTP parser limits of 8 KiB per line
+and 64 headers. If a proxy refuses an HTTPS tunnel, it discards the error body and closes
+the connection before the client can buffer the body. Each request allows 3 seconds to acquire a connection,
+3 seconds to connect and 10 seconds of socket read inactivity. A 15-second total deadline
+limits the delivery worker's wait, including DNS and response headers that keep arriving.
+The plugin cancels the request and aborts the connection on timeout. A separate HTTP pool
+limits network work to four threads and four waiting requests carrying encoded payloads.
+If all slots are occupied, the sink fails fast. A blocking DNS lookup may continue in
+that pool after cancellation. Select Syslog to send events to the system logger.
+
+When using a custom Kinesis endpoint, the region is used for signing. A missing optional
+AWS SDK fails the delivery and leaves the worker available for the next event.
+
+### Asynchronous delivery
+
+Delivery is best effort. Each controller uses four dedicated daemon workers with a total of 256
+waiting slots. Pipeline start and finish events have their own worker and queue so a burst of
+step events cannot fill their queue.
+
+| Queue | Events | Workers | Waiting slots |
+| --- | --- | ---: | ---: |
+| `runs` | Pipeline started and finished | 1 | 64 |
+| `events` | Queue entry, step started and step finished | 3 | 192 |
+
+Waiting tasks hold only weak references to the run, queue item or flow node. They do not
+hold the build listener. At dequeue time the worker drops events that have waited at least
+60 seconds or whose source has been garbage collected. Each drop
+completes the future exceptionally. A running worker may hold its source until delivery ends.
+
+When a queue fills, the plugin reclaims expired, cancelled and collected entries before
+admitting new work. If it remains full, the new event's future fails immediately.
+It never waits for a queue slot or sends an event on the Jenkins callback thread. Delivery order
+across queues is not guaranteed. Stopping the plugin cancels pending work and interrupts workers.
+
+Administrators can inspect the per-queue counters in the Jenkins Script Console with
+`println io.jenkins.plugins.cdevents.listeners.FutureRunner.statistics()`. Each snapshot includes
+active workers, queued tasks and cumulative counts since plugin startup. The counters track
+full or stopped queues (`rejected`), delivery failures (`failed`), stale events (`expired`)
+and reclaimed sources (`collected`).
+Warnings include these counts on the first occurrence and at powers of two to limit log volume.
+
 ## Changelog
 
 * For recent versions, see [GitHub Releases](https://github.com/jenkinsci/cdevents-plugin/releases)

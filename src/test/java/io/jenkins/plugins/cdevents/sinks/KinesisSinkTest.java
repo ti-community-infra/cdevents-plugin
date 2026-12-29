@@ -7,6 +7,7 @@ package io.jenkins.plugins.cdevents.sinks;
 
 import com.amazonaws.services.kinesis.AmazonKinesis;
 import com.amazonaws.services.kinesis.AmazonKinesisClientBuilder;
+import com.amazonaws.services.kinesis.model.PutRecordRequest;
 import dev.cdevents.CDEvents;
 import dev.cdevents.events.PipelineRunStartedCDEvent;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -86,8 +87,6 @@ class KinesisSinkTest {
 
     private void configureMockClientBuilderStatic(MockedStatic<AmazonKinesisClientBuilder> mockClientBuilderStatic) {
         mockClientBuilderStatic.when(AmazonKinesisClientBuilder::standard).thenReturn(mockClientBuilder);
-        when(mockClientBuilder.withRegion(anyString())).thenReturn(mockClientBuilder);
-        when(mockClientBuilder.withEndpointConfiguration(any())).thenReturn(mockClientBuilder);
         when(mockClientBuilder.build()).thenReturn(mockKinesisClient);
     }
 
@@ -109,6 +108,11 @@ class KinesisSinkTest {
 
             KinesisSink sink = new KinesisSink();
             assertDoesNotThrow(() -> sink.sendCloudEvent(cloudEvent));
+            verify(mockClientBuilder).build();
+            verifyNoMoreInteractions(mockClientBuilder);
+            verify(mockKinesisClient).putRecord(any(PutRecordRequest.class));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
         }
     }
 
@@ -120,7 +124,7 @@ class KinesisSinkTest {
             reset(mockJenkins);
             when(mockJenkins.getPlugin(anyString())).thenReturn(null);
 
-            assertThrows(NoClassDefFoundError.class, () -> new KinesisSink());
+            assertThrows(IllegalStateException.class, () -> new KinesisSink());
         }
     }
 
@@ -147,6 +151,65 @@ class KinesisSinkTest {
             when(mockGlobalConfig.getKinesisStreamName()).thenReturn("");
 
             assertThrows(NullPointerException.class, () -> new KinesisSink());
+        }
+    }
+
+    @Test
+    void usesRegionOnlyForSigningWhenAnEndpointIsConfigured() {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            when(mockGlobalConfig.getKinesisRegion()).thenReturn("us-east-1");
+            when(mockGlobalConfig.getKinesisEndpoint()).thenReturn("https://example.org");
+            new KinesisSink();
+            verify(mockClientBuilder, never()).withRegion(anyString());
+            verify(mockClientBuilder).withEndpointConfiguration(argThat(endpoint ->
+                    "us-east-1".equals(endpoint.getSigningRegion())
+                            && "https://example.org".equals(endpoint.getServiceEndpoint())));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
+        }
+    }
+
+    @Test
+    void keepsEachDeliveryOnItsOriginalStream() throws Exception {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            KinesisSink first = new KinesisSink();
+            when(mockGlobalConfig.getKinesisStreamName()).thenReturn("next");
+            KinesisSink second = new KinesisSink();
+            first.sendCloudEvent(cloudEvent);
+            second.sendCloudEvent(cloudEvent);
+            verify(mockKinesisClient).putRecord(argThat((PutRecordRequest r) -> "hello".equals(r.getStreamName())));
+            verify(mockKinesisClient).putRecord(argThat((PutRecordRequest r) -> "next".equals(r.getStreamName())));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
+        }
+    }
+
+    @Test
+    void releasesTheSharedClientOnceOnConfigurationReset() {
+        try (MockedStatic<Jenkins> controller = getMockJenkinsStatic();
+             MockedStatic<CDEventsGlobalConfig> config = getMockCDEventsGlobalConfigStatic();
+             MockedStatic<AmazonKinesisClientBuilder> builder = getMockClientBuilderStatic()) {
+            configureMockJenkinsStatic(controller);
+            configureMockCDEventsGlobalConfigStatic(config);
+            configureMockClientBuilderStatic(builder);
+            new KinesisSink();
+            new KinesisSink();
+            verify(mockClientBuilder).build();
+            KinesisSink.nullifyKinesisClient();
+            KinesisSink.nullifyKinesisClient();
+            verify(mockKinesisClient).shutdown();
+        } finally {
+            KinesisSink.nullifyKinesisClient();
         }
     }
 }
