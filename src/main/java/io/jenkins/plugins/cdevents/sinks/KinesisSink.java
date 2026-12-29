@@ -57,15 +57,15 @@ public class KinesisSink extends CDEventsSink {
             String roleSessionName = "cdevents-plugin";
 
             AmazonKinesisClientBuilder kinesisBuilder = AmazonKinesisClientBuilder.standard();
-            if (!region.isBlank()) {
+            if (region != null && !region.isBlank()) {
                 kinesisBuilder.withRegion(region);
             }
-            if (!endpoint.isBlank()) {
+            if (endpoint != null && !endpoint.isBlank()) {
                 AwsClientBuilder.EndpointConfiguration endpointConfiguration = new AwsClientBuilder.EndpointConfiguration(
                         endpoint, region);
                 kinesisBuilder.withEndpointConfiguration(endpointConfiguration);
             }
-            if (!iamRole.isBlank()) {
+            if (iamRole != null && !iamRole.isBlank()) {
                 STSAssumeRoleSessionCredentialsProvider credentialsProvider = new STSAssumeRoleSessionCredentialsProvider.Builder(
                         iamRole, roleSessionName).build();
                 kinesisBuilder.withCredentials(credentialsProvider);

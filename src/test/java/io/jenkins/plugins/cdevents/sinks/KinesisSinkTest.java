@@ -7,6 +7,7 @@ package io.jenkins.plugins.cdevents.sinks;
 
 import com.amazonaws.services.kinesis.AmazonKinesis;
 import com.amazonaws.services.kinesis.AmazonKinesisClientBuilder;
+import com.amazonaws.services.kinesis.model.PutRecordRequest;
 import dev.cdevents.CDEvents;
 import dev.cdevents.events.PipelineRunStartedCDEvent;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -86,8 +87,6 @@ class KinesisSinkTest {
 
     private void configureMockClientBuilderStatic(MockedStatic<AmazonKinesisClientBuilder> mockClientBuilderStatic) {
         mockClientBuilderStatic.when(AmazonKinesisClientBuilder::standard).thenReturn(mockClientBuilder);
-        when(mockClientBuilder.withRegion(anyString())).thenReturn(mockClientBuilder);
-        when(mockClientBuilder.withEndpointConfiguration(any())).thenReturn(mockClientBuilder);
         when(mockClientBuilder.build()).thenReturn(mockKinesisClient);
     }
 
@@ -109,6 +108,11 @@ class KinesisSinkTest {
 
             KinesisSink sink = new KinesisSink();
             assertDoesNotThrow(() -> sink.sendCloudEvent(cloudEvent));
+            verify(mockClientBuilder).build();
+            verifyNoMoreInteractions(mockClientBuilder);
+            verify(mockKinesisClient).putRecord(any(PutRecordRequest.class));
+        } finally {
+            KinesisSink.nullifyKinesisClient();
         }
     }
 
