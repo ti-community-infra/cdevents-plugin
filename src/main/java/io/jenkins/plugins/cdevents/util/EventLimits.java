@@ -80,9 +80,9 @@ public final class EventLimits {
             }
             String value;
             if (parameter instanceof StringParameterValue) {
-                value = field(((StringParameterValue) parameter).value);
+                value = field(((StringParameterValue) parameter).getValue());
             } else if (parameter instanceof BooleanParameterValue) {
-                value = Boolean.toString(((BooleanParameterValue) parameter).value);
+                value = ((BooleanParameterValue) parameter).getValue().toString();
             } else {
                 continue;
             }
